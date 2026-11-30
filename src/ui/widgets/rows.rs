@@ -1,4 +1,4 @@
-//! The download row: file tile, status pill and row actions.
+//! The download row: file tile, state badge and row actions.
 //!
 //! A row is a flat line in a list, the way QDM's are: no card around it, a
 //! hairline underneath, a header line, a progress bar and a facts line.
@@ -69,11 +69,27 @@ pub(crate) fn download_row(
                 file_tile(ui, &job.display_name(), 30.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        RichText::new(job.display_name())
-                            .font(brand::medium(13.5))
-                            .color(brand::INK),
-                    );
+                    // QDM keeps the state beside the name, where the eye already
+                    // is, rather than at the far edge of the row. The name gives
+                    // way to the badge instead of pushing it out of the row.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let room = (ui.available_width() - status_width(job.status) - 8.0)
+                            .max(80.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(job.display_name())
+                                        .font(brand::medium(13.5))
+                                        .color(brand::INK),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(job.display_name());
+                        });
+                        status_badge(ui, job.status);
+                    });
                     ui.label(
                         RichText::new(if job.networks.len() > 1 {
                             format!(
@@ -96,7 +112,6 @@ pub(crate) fn download_row(
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    status_pill(ui, job.status);
                     if let Some(chosen) = row_actions(ui, job, reveal) {
                         action = Some(chosen);
                     }
@@ -130,6 +145,12 @@ pub(crate) fn download_row(
                     _ => brand::ACCENT,
                 },
             );
+
+            // QDM shows the ranges at work under the bar; the expanded row has
+            // the same tracks with their labels, so only one copy is drawn.
+            if !expanded && job.status == Status::Downloading {
+                streams(ui, job);
+            }
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -290,6 +311,34 @@ pub(crate) fn download_row(
         Stroke::new(1.0_f32, brand::hairline()),
     );
     action
+}
+
+/// The ranges of a running download, as thin tracks under the progress bar, so
+/// the parallelism shows without opening the row.
+fn streams(ui: &mut Ui, job: &Job) {
+    let segments = job.progress.snapshot_segments();
+    if segments.len() < 2 {
+        return;
+    }
+    ui.add_space(5.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let gap = 2.0 * (segments.len() as f32 - 1.0);
+        let width = (ui.available_width() - gap) / segments.len() as f32;
+        for (index, (length, done, _start, _network)) in segments.iter().enumerate() {
+            let part = if *length == 0 {
+                0.0
+            } else {
+                (*done as f32 / *length as f32).clamp(0.0, 1.0)
+            };
+            segment(
+                ui,
+                egui::Id::new(("row-seg", job.id, index)),
+                part,
+                width.max(2.0),
+            );
+        }
+    });
 }
 
 /// QDM's hover strip: the one action the row's state calls for, then reveal and
@@ -565,6 +614,34 @@ fn file_tile(ui: &mut Ui, name: &str, size: f32) {
         brand::medium(9.5),
         brand::MUTED,
     );
+}
+
+/// The state badge as the row shows it: compact enough to sit on the name line.
+pub(crate) fn status_badge(ui: &mut Ui, status: Status) {
+    let color = status_colour(status);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(status_width(status), 18.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(9),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26),
+    );
+    painter.circle_filled(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        2.4,
+        color,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 17.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        status.label(),
+        brand::medium(9.6),
+        color,
+    );
+}
+
+fn status_width(status: Status) -> f32 {
+    status.label().len() as f32 * 5.9 + 24.0
 }
 
 pub(crate) fn status_pill(ui: &mut Ui, status: Status) {
