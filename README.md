@@ -34,6 +34,11 @@ with a queue, per-connection telemetry and a browser handoff.
   in `networks_off` in the settings file.
 - **Pause and resume** — every stream keeps its own position, so resuming continues
   from the last byte rather than starting the file again.
+- **Carry on after a restart** — queued, running and paused downloads are written to
+  `queue.json` beside the settings together with their byte map: the ranges each was
+  split into and how much of each had landed. On the next launch every one is
+  re-probed with a range request and picks up from the last confirmed byte, so a
+  crash, a kill or a reboot costs seconds rather than the whole file.
 - **Automatic retry** — failed or stalled streams back off and retry, and a server
   without `Range` support falls back to a single stream instead of failing.
 - **Link probing** — before a download starts, Pookye DM asks the server for the
@@ -231,6 +236,7 @@ src/ui/shell/resize.rs      resize edges for the frameless window
 src/engine/adapters.rs      the machine's adapters, for per-network binding
 src/engine/mod.rs           shared types, formatting, rate limiter
 src/engine/download.rs      probe, range workers, supervisor
+src/engine/resume.rs        the unfinished queue on disk: byte maps and offsets
 src/engine/manager.rs       jobs, queue and the manager
 src/api.rs                  loopback JSON API (ping / add / confirm / jobs)
 src/store.rs                settings and history persistence
@@ -278,8 +284,14 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
 ## Limitations (alpha)
 
 - Pausing is honoured between 64 KiB reads, so it is not instantaneous mid-chunk.
-- Progress resumes within a session; a restarted app does not continue an interrupted
-  partial file.
+- Interrupted downloads resume after a restart from the bytes already on disk. A
+  resumed job starts again from zero when the server no longer offers ranges, when
+  the file's size has changed, or when the partial file has gone from its folder;
+  a download of unknown size cannot be resumed at all. Video pages have no byte map,
+  so they come back paused and start over when resumed. The queue is written every
+  two seconds, so a hard kill can lose up to that much progress. `queue.json` is
+  stored in plain text in the same folder as the settings, including the cookies a
+  browser handoff passed along for a signed-in download.
 - Downloads bind to the networks the picker offers, so a tether or second NIC can
   carry its own streams while its route exists. There is no TUN adapter and no
   System-wide mode: traffic from other apps stays on the default route, and an

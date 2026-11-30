@@ -12,8 +12,8 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{COOKIE, RANGE, REFERER, USER_AGENT};
 
 use super::{
-    now_secs, Limiter, Progress, RequestContext, Segment, CHUNK, MAX_RETRIES, MIN_SEGMENT,
-    USER_AGENT_VALUE,
+    now_secs, Limiter, Progress, RequestContext, ResumePlan, Segment, CHUNK, MAX_RETRIES,
+    MIN_SEGMENT, USER_AGENT_VALUE,
 };
 
 pub(crate) fn client(proxy: Option<&str>) -> Result<Client, String> {
@@ -477,6 +477,7 @@ pub(crate) fn plan_ranges(
     planned
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn supervisor(
     client: Client,
     url: String,
@@ -490,11 +491,14 @@ pub(crate) fn supervisor(
     progress: Arc<Progress>,
     file_name_slot: Arc<Mutex<Option<String>>>,
     limiter: Arc<Limiter>,
+    // Where an interrupted run left off, if this job came back from disk.
+    resume: Option<ResumePlan>,
 ) {
     let result = (|| -> Result<(), String> {
         let info = probe_with(&client, &url, &context)?;
         progress.ranges.store(info.ranges, Ordering::Relaxed);
 
+        let total = info.total.unwrap_or(0);
         let mut name = requested
             .as_deref()
             .map(sanitize_name)
@@ -506,43 +510,87 @@ pub(crate) fn supervisor(
         if !name.contains('.') && info.is_video {
             name.push_str(".mp4");
         }
-        if let Ok(mut slot) = file_name_slot.lock() {
-            *slot = Some(name.clone());
-        }
-
-        let total = info.total.unwrap_or(0);
-        progress.total.store(total, Ordering::Relaxed);
 
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-        let path = unique_path(&folder, &name);
+
+        // A restarted job keeps the file it was writing, and only carries on
+        // when the server still offers the same bytes over ranges. A file that
+        // has gone from the folder, or a size that changed under it, means the
+        // bytes already on disk are no longer this file's, so it starts again
+        // under a free name instead of writing into them.
+        let mut resume = resume.filter(|plan| {
+            total > 0 && plan.total == total && info.ranges && !plan.segments.is_empty()
+        });
+        let mut path = match &resume {
+            Some(plan) => folder.join(&plan.name),
+            None => unique_path(&folder, &name),
+        };
+        if resume.is_some() && !path.is_file() {
+            resume = None;
+            path = unique_path(&folder, &name);
+        }
         if let Some(final_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
             if let Ok(mut slot) = file_name_slot.lock() {
                 *slot = Some(final_name);
             }
         }
 
-        let file = File::create(&path).map_err(|e| format!("could not create the file: {e}"))?;
+        progress.total.store(total, Ordering::Relaxed);
+
+        // A fresh file is truncated; a resumed one is opened as it is, so the
+        // ranges still to fetch keep the bytes already in them.
+        let file = match &resume {
+            Some(_) => OpenOptions::new().write(true).open(&path),
+            None => File::create(&path),
+        }
+        .map_err(|e| format!("could not open the file: {e}"))?;
         if total > 0 {
-            let _ = file.set_len(total);
+            let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+            if length != total {
+                let _ = file.set_len(total);
+            }
         }
         drop(file);
 
         // Every network gets its own share of the ranges, so two networks carry
-        // twice the ranges one network would.
+        // twice the ranges one network would. A resumed job reuses the ranges it
+        // was planned with, so the bytes on disk stay where its workers wrote
+        // them, and counts the bytes it already holds.
         let lanes = binds.len().max(1);
-        let segments: Vec<Arc<Segment>> = plan_ranges(total, info.ranges, connections, lanes)
-            .into_iter()
-            .map(|planned| {
-                Arc::new(Segment {
-                    start: planned.start,
-                    end: planned.end,
-                    done: std::sync::atomic::AtomicU64::new(0),
-                    unbounded: planned.unbounded,
-                    network: planned.network,
-                })
-            })
-            .collect();
+        let (segments, carried): (Vec<Arc<Segment>>, u64) = match &resume {
+            Some(plan) => (
+                plan.segments
+                    .iter()
+                    .map(|saved| {
+                        Arc::new(Segment {
+                            start: saved.start,
+                            end: saved.end,
+                            done: std::sync::atomic::AtomicU64::new(saved.done),
+                            unbounded: saved.unbounded,
+                            network: saved.network.min(lanes - 1),
+                        })
+                    })
+                    .collect(),
+                plan.segments.iter().map(|saved| saved.done).sum(),
+            ),
+            None => (
+                plan_ranges(total, info.ranges, connections, lanes)
+                    .into_iter()
+                    .map(|planned| {
+                        Arc::new(Segment {
+                            start: planned.start,
+                            end: planned.end,
+                            done: std::sync::atomic::AtomicU64::new(0),
+                            unbounded: planned.unbounded,
+                            network: planned.network,
+                        })
+                    })
+                    .collect(),
+                0,
+            ),
+        };
+        progress.bytes.store(carried, Ordering::Relaxed);
 
         if let Ok(mut slot) = progress.segments.lock() {
             *slot = segments.clone();

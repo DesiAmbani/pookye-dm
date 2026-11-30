@@ -11,6 +11,7 @@
 pub mod adapters;
 mod download;
 mod manager;
+mod resume;
 mod video;
 
 pub use adapters::Adapter;
@@ -146,6 +147,25 @@ impl Segment {
     }
 }
 
+/// One byte range as it is remembered between runs: where it starts and ends,
+/// and how many of its bytes had landed when the queue was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentPlan {
+    pub start: u64,
+    pub end: u64,
+    pub done: u64,
+    pub network: usize,
+    pub unbounded: bool,
+}
+
+/// What an interrupted job needs to carry on: the file it was writing, the size
+/// it expects, and the ranges with the bytes they already hold.
+pub struct ResumePlan {
+    pub name: String,
+    pub total: u64,
+    pub segments: Vec<SegmentPlan>,
+}
+
 /// Everything the workers share with the UI.
 pub struct Progress {
     pub total: AtomicU64,
@@ -181,6 +201,23 @@ impl Progress {
                     let done = s.done.load(Ordering::Relaxed);
                     let len = if s.unbounded { done.max(1) } else { s.length() };
                     (len, done.min(len), s.start, s.network)
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The ranges as planned, with the bytes each holds right now.
+    pub fn plans(&self) -> Vec<SegmentPlan> {
+        match self.segments.lock() {
+            Ok(segments) => segments
+                .iter()
+                .map(|s| SegmentPlan {
+                    start: s.start,
+                    end: s.end,
+                    done: s.done.load(Ordering::Relaxed),
+                    network: s.network,
+                    unbounded: s.unbounded,
                 })
                 .collect(),
             Err(_) => Vec::new(),

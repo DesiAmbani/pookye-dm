@@ -70,6 +70,8 @@ pub(crate) struct App {
     pub(crate) notice: Option<(String, bool, Instant)>,
     pub(crate) dirty: bool,
     saved_at: Instant,
+    /// When the unfinished queue was last written, so a kill still resumes.
+    queue_saved_at: Instant,
     pub(crate) clipboard: Option<arboard::Clipboard>,
     clipboard_checked: Instant,
     last_clipboard: String,
@@ -106,6 +108,8 @@ impl App {
         manager.set_proxy(settings.active_proxy().filter(|proxy| {
             crate::engine::proxy_is_valid(proxy).is_ok()
         }));
+        // Downloads the last run left unfinished come back where they stopped.
+        manager.restore_queue();
         let clipboard = if settings.clipboard {
             arboard::Clipboard::new().ok()
         } else {
@@ -134,6 +138,7 @@ impl App {
             notice: None,
             dirty: false,
             saved_at: Instant::now(),
+            queue_saved_at: Instant::now(),
             clipboard,
             clipboard_checked: Instant::now(),
             last_clipboard: String::new(),
@@ -547,6 +552,16 @@ impl eframe::App for App {
         self.poll_clipboard();
         self.poll_probe();
 
+        // The byte map is written while anything is unfinished, so a crash or a
+        // kill leaves enough behind to carry on; two seconds of lost progress is
+        // the most that can be.
+        if self.manager.has_unfinished()
+            && self.queue_saved_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.manager.save_queue();
+            self.queue_saved_at = Instant::now();
+        }
+
         if self.hidden {
             // Nothing is drawn, but the queue, the workers and the bridge run.
             if self.dirty && self.saved_at.elapsed() > Duration::from_millis(800) {
@@ -599,5 +614,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         store::save(&self.settings);
+        // An empty queue clears the file, so a clean exit leaves nothing to
+        // resume and the next launch starts with a blank list.
+        self.manager.save_queue();
     }
 }

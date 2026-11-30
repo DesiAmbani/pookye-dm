@@ -9,8 +9,11 @@ use std::time::Instant;
 use reqwest::blocking::Client;
 
 use super::download::{client, name_from_url, sanitize_name, supervisor, total_streams};
+use super::resume::{self, SavedContext, SavedJob, SavedSegment};
 use super::video::{find_tools, is_video_url, INSTALL_HINT, supervisor as video_supervisor};
-use super::{now_secs, Category, Limiter, Progress, RequestContext, Status};
+use super::{
+    now_secs, Category, Limiter, Progress, RequestContext, ResumePlan, Segment, SegmentPlan, Status,
+};
 
 pub struct Job {
     pub id: u64,
@@ -53,6 +56,9 @@ pub struct Job {
     pub name_slot: Arc<Mutex<Option<String>>>,
     /// Browser cookies, referer and agent to replay with every request.
     pub context: RequestContext,
+    /// Where an interrupted run left off, handed to the supervisor when this job
+    /// starts (and taken then, so a later retry begins afresh).
+    resume: Option<ResumePlan>,
     /// A video page that yt-dlp has to resolve instead of a plain file.
     pub is_video: bool,
     pub started: bool,
@@ -231,6 +237,7 @@ impl Manager {
             sampled_at: Instant::now(),
             history_at: Instant::now(),
             worker: None,
+            resume: None,
         });
         self.pump();
         Ok(id)
@@ -262,7 +269,8 @@ impl Manager {
         job.started_secs = now_secs();
         job.run_secs = None;
         job.sampled_at = Instant::now();
-        job.sampled_bytes = 0;
+        // Bytes already on disk from an earlier run are not this run's speed.
+        job.sampled_bytes = job.progress.bytes();
         job.speed = 0.0;
         job.peak = 0.0;
         job.history.clear();
@@ -273,7 +281,9 @@ impl Manager {
         let url = job.url.clone();
         let folder = job.folder.clone();
         let requested = job.requested_name.clone();
+        let resume = job.resume.take();
         let handle = if is_video {
+            // A video page has no byte map to carry on from; it fetches again.
             thread::spawn(move || video_supervisor(url, folder, requested, progress, slot))
         } else {
             let per_network = job.per_network;
@@ -295,6 +305,7 @@ impl Manager {
                     progress,
                     slot,
                     limiter,
+                    resume,
                 )
             })
         };
@@ -661,9 +672,170 @@ impl Manager {
         })
         .to_string()
     }
+
+    /// Whether anything would be lost by closing now.
+    pub fn has_unfinished(&self) -> bool {
+        self.jobs.iter().any(|job| job.status.is_active())
+    }
+
+    /// Writes the unfinished jobs, with their byte maps, beside the settings.
+    /// Called a few times a second while anything is active, so even a crash or
+    /// a kill leaves a queue that can be picked up again.
+    pub fn save_queue(&self) {
+        let jobs: Vec<SavedJob> = self
+            .jobs
+            .iter()
+            .filter(|job| job.status.is_active())
+            .map(Job::saved)
+            .collect();
+        resume::save(jobs);
+    }
+
+    /// Rebuilds the queue the last run left behind. Job ids are kept, so a row
+    /// the interface remembers still points at the same download. Downloads that
+    /// were running come back queued and start on the first frame; ones the user
+    /// had paused stay paused, and videos — which have no byte map to resume
+    /// from — wait for the user rather than starting over unasked.
+    pub fn restore_queue(&mut self) {
+        let saved = resume::load();
+        let mut highest = 0u64;
+        for saved in saved {
+            highest = highest.max(saved.id);
+            if let Some(job) = restore_job(saved) {
+                self.jobs.push(job);
+            }
+        }
+        if highest >= self.next_id {
+            self.next_id = highest + 1;
+        }
+    }
+}
+
+/// Rebuilds one job from the queue file. The progress counters start at the
+/// bytes already on disk, so the row shows the real percentage before the
+/// supervisor has re-probed the link.
+fn restore_job(saved: SavedJob) -> Option<Job> {
+    let folder = PathBuf::from(saved.folder.trim());
+    if folder.as_os_str().is_empty() || saved.file_name.trim().is_empty() {
+        return None;
+    }
+    let binds: Vec<Option<std::net::IpAddr>> = saved
+        .binds
+        .iter()
+        .map(|bind| bind.as_deref().and_then(|text| text.parse().ok()))
+        .collect();
+    let lanes = binds.len().max(1);
+    let per_network = saved.per_network.clamp(1, 32);
+    let connections = total_streams(per_network, lanes);
+    let networks = if saved.networks.len() == lanes {
+        saved.networks.clone()
+    } else {
+        vec![String::from("Default route"); lanes]
+    };
+    let file_name = saved.file_name;
+    let segments: Vec<SegmentPlan> = saved.segments.iter().map(|s| s.plan(lanes)).collect();
+    let carried: u64 = segments.iter().map(|segment| segment.done).sum();
+
+    let resume = (!saved.is_video && saved.total > 0 && saved.ranges && !segments.is_empty()).then(
+        || ResumePlan {
+            name: file_name.clone(),
+            total: saved.total,
+            segments: segments.clone(),
+        },
+    );
+
+    let progress = Arc::new(Progress::new());
+    progress.total.store(saved.total, Ordering::Relaxed);
+    progress.bytes.store(carried, Ordering::Relaxed);
+    progress.ranges.store(saved.ranges, Ordering::Relaxed);
+    if let Ok(mut slot) = progress.segments.lock() {
+        *slot = segments
+            .iter()
+            .map(|plan| {
+                Arc::new(Segment {
+                    start: plan.start,
+                    end: plan.end,
+                    done: std::sync::atomic::AtomicU64::new(plan.done),
+                    unbounded: plan.unbounded,
+                    network: plan.network,
+                })
+            })
+            .collect();
+    }
+
+    let paused = saved.paused || saved.is_video;
+    Some(Job {
+        id: saved.id,
+        url: saved.url,
+        category: Category::of(&file_name),
+        file_name,
+        folder,
+        connections,
+        per_network,
+        networks,
+        binds,
+        net_sampled: Vec::new(),
+        net_speed: Vec::new(),
+        status: if paused {
+            Status::Paused
+        } else {
+            Status::Queued
+        },
+        error: None,
+        missing: false,
+        missing_at: Instant::now(),
+        progress,
+        speed: 0.0,
+        peak: 0.0,
+        started_at: Instant::now(),
+        finished_at: None,
+        started_secs: 0,
+        run_secs: None,
+        history: Vec::new(),
+        requested_name: saved.requested_name,
+        name_slot: Arc::new(Mutex::new(None)),
+        context: saved.context.to_context(),
+        is_video: saved.is_video,
+        started: false,
+        sampled_bytes: 0,
+        sampled_at: Instant::now(),
+        history_at: Instant::now(),
+        worker: None,
+        resume,
+    })
 }
 
 impl Job {
+    /// The job as the queue file holds it: its link and destination, and the
+    /// byte map its workers have filled in so far.
+    fn saved(&self) -> SavedJob {
+        SavedJob {
+            id: self.id,
+            url: self.url.clone(),
+            file_name: self.display_name(),
+            folder: self.folder.to_string_lossy().to_string(),
+            per_network: self.per_network,
+            binds: self
+                .binds
+                .iter()
+                .map(|bind| bind.map(|ip| ip.to_string()))
+                .collect(),
+            networks: self.networks.clone(),
+            requested_name: self.requested_name.clone(),
+            is_video: self.is_video,
+            paused: self.status == Status::Paused || self.is_video,
+            total: self.progress.total(),
+            ranges: self.progress.ranges.load(Ordering::Relaxed),
+            segments: self
+                .progress
+                .plans()
+                .iter()
+                .map(SavedSegment::from_plan)
+                .collect(),
+            context: SavedContext::from(&self.context),
+        }
+    }
+
     fn clone_for_history(&self) -> Job {
         Job {
             id: self.id,
@@ -698,6 +870,7 @@ impl Job {
             sampled_at: Instant::now(),
             history_at: Instant::now(),
             worker: None,
+            resume: None,
         }
     }
 
