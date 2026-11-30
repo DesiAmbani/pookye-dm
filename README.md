@@ -67,6 +67,14 @@ with a queue, per-connection telemetry and a browser handoff.
   pause, resume or remove them together.
 - **Per-download actions** — pause, resume, stop, retry, open file, show in folder,
   copy link, remove, and delete the partial file.
+- **Notice while out of sight** — with the window closed to the tray, a download
+  that finishes or fails raises a small card in the corner of the screen: flat
+  surface, a bright pink bar for a finished file and the amber used elsewhere for a
+  failure. Clicking it brings the window back, and it closes itself after a few
+  seconds.
+- **Progress on the taskbar button** — the queue's whole batch, not one file, so a
+  glance at the taskbar says how far along everything is; the button goes amber
+  while the queue is paused and clears when nothing is left to run.
 - **History** — the last 40 completed downloads are kept in the settings file.
 - **Clipboard watch** — copied links are picked up and offered in the paste bar.
 
@@ -237,6 +245,9 @@ src/engine/adapters.rs      the machine's adapters, for per-network binding
 src/engine/mod.rs           shared types, formatting, rate limiter
 src/engine/download.rs      probe, range workers, supervisor
 src/engine/resume.rs        the unfinished queue on disk: byte maps and offsets
+src/notify.rs               the card shown above the tray when a job ends
+src/taskbar.rs              the batch's progress on the taskbar button
+src/winmsg.rs               the one Win32 message-pump declaration both share
 src/engine/manager.rs       jobs, queue and the manager
 src/api.rs                  loopback JSON API (ping / add / confirm / jobs)
 src/store.rs                settings and history persistence
@@ -307,8 +318,11 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
   off-screen rather than destroyed, so downloads and the browser bridge keep running.
   Left-click the icon to bring the window back; right-click for *Open Pookye DM* and
   *Quit Pookye DM*. With the setting off, closing quits as before.
-- No desktop notifications and no auto-updater yet. Downloads finishing show an
-  in-app notice instead.
+- There is no auto-updater yet.
+- The notification card only appears while the window is closed to the tray; with the
+  window open, a finished download is announced by the in-app notice. The card and
+  the taskbar progress are Windows-only, and the taskbar bar is drawn by Windows, so
+  it takes the system accent colour rather than the brand pink.
 - The window draws its own chrome: the native caption and resize frame are removed
   from the window handle, because Windows otherwise lays the drawn surface out inside
   that frame and shifts it. All four sides and corners are resized by the app itself

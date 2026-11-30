@@ -8,9 +8,13 @@ mod actions;
 mod api;
 mod app;
 mod engine;
+mod notify;
 mod store;
+mod taskbar;
 mod tray;
 mod ui;
+#[cfg(windows)]
+mod winmsg;
 
 pub(crate) use app::{App, Filter, Page};
 pub(crate) use ui::{brand, dialog, pages, widgets};

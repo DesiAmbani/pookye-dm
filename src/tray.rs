@@ -22,6 +22,12 @@ pub enum TrayEvent {
     Quit,
 }
 
+/// Asks the app to bring its window back, from anywhere: the tray icon, or a
+/// notification card that was clicked.
+pub fn request_show() {
+    SHOW.store(true, Ordering::Relaxed);
+}
+
 /// Takes the next request made through the tray icon, if there is one.
 pub fn poll() -> Option<TrayEvent> {
     if QUIT.swap(false, Ordering::Relaxed) {
@@ -58,6 +64,10 @@ impl AppWindow {
 
     pub fn strip_frame(&self) {}
 
+    pub fn handle(&self) -> isize {
+        0
+    }
+
     pub fn alive(&self) -> bool {
         false
     }
@@ -89,6 +99,8 @@ mod win {
     use std::sync::mpsc::{channel, Sender};
     use std::thread::JoinHandle;
     use std::time::Duration;
+
+    use crate::winmsg::{DispatchMessageW, GetMessageW, Msg, TranslateMessage};
 
     type Handle = isize;
     type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -185,15 +197,6 @@ mod win {
         data4: [u8; 8],
     }
 
-    #[repr(C)]
-    struct Msg {
-        hwnd: Handle,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        point: Point,
-    }
 
     /// NOTIFYICONDATAW as laid out by `winuser.h`, Vista and later sizes.
     #[repr(C)]
@@ -236,9 +239,6 @@ mod win {
         fn DefWindowProcW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
         fn DestroyWindow(hwnd: Handle) -> i32;
         fn PostQuitMessage(code: i32);
-        fn GetMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32) -> i32;
-        fn TranslateMessage(msg: *const Msg) -> i32;
-        fn DispatchMessageW(msg: *const Msg) -> isize;
         fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn LoadImageW(
             instance: Handle,
@@ -348,6 +348,11 @@ mod win {
                 return None;
             }
             Some((rect.left, rect.top))
+        }
+
+        /// The raw window handle, for a Windows call that needs one.
+        pub fn handle(&self) -> isize {
+            self.hwnd
         }
 
         /// Whether the handle still belongs to a live window. A handle kept from

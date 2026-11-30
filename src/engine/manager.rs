@@ -581,6 +581,19 @@ impl Manager {
         self.jobs.iter().map(|job| job.progress.bytes()).sum()
     }
 
+    /// Bytes so far and bytes expected across everything still unfinished, for
+    /// the taskbar button. A job whose size the server never gave is left out,
+    /// since it would drag the total to something the bar cannot measure.
+    pub fn batch_progress(&self) -> (u64, u64) {
+        self.jobs
+            .iter()
+            .filter(|job| job.status.is_active() && job.progress.total() > 0)
+            .fold((0, 0), |(done, total), job| {
+                let size = job.progress.total();
+                (done + job.progress.bytes().min(size), total + size)
+            })
+    }
+
     pub fn active_count(&self) -> usize {
         self.jobs.iter().filter(|j| j.status.is_active()).count()
     }

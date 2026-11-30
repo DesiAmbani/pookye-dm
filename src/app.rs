@@ -94,6 +94,13 @@ pub(crate) struct App {
     restore_geometry: Option<(egui::Vec2, egui::Pos2)>,
     /// The machine's usable networks, shown in the sidebar and the add sheet.
     pub(crate) adapters: Vec<engine::Adapter>,
+    /// The whole batch on the taskbar button.
+    taskbar: crate::taskbar::TaskbarProgress,
+    taskbar_at: Instant,
+    /// The card shown above the tray when a download ends out of sight.
+    notifier: crate::notify::Notifier,
+    /// Jobs already announced as failed, so one failure is not repeated.
+    failed_seen: HashSet<u64>,
 }
 
 impl App {
@@ -152,6 +159,10 @@ impl App {
             focused: true,
             restore_geometry: None,
             adapters,
+            taskbar: crate::taskbar::TaskbarProgress::new(),
+            taskbar_at: Instant::now(),
+            notifier: crate::notify::Notifier::new(),
+            failed_seen: HashSet::new(),
         }
     }
 
@@ -542,6 +553,52 @@ impl eframe::App for App {
             0 => {}
             1 => self.notify(format!("{} downloaded.", finished[0]), false),
             count => self.notify(format!("{count} downloads finished."), false),
+        }
+        // The in-app toast cannot be seen while the window is parked, so a job
+        // that ends out of sight also gets a card above the tray icon.
+        if self.hidden {
+            for name in &finished {
+                self.notifier.show("Download complete", name, false);
+            }
+        }
+
+        // Failures are not part of the completed list. Each job is announced
+        // once, and again only if it leaves the failed state and comes back.
+        let jobs = &self.manager.jobs;
+        self.failed_seen.retain(|id| {
+            jobs.iter()
+                .any(|job| job.id == *id && job.status == Status::Failed)
+        });
+        let mut failed_now: Vec<String> = Vec::new();
+        for job in jobs {
+            if job.status != Status::Failed {
+                self.failed_seen.remove(&job.id);
+                continue;
+            }
+            if self.failed_seen.insert(job.id) {
+                failed_now.push(job.display_name());
+            }
+        }
+        if self.hidden {
+            for name in failed_now {
+                self.notifier.show("Download failed", &name, true);
+            }
+        }
+
+        // One bar for the whole batch on the taskbar button, so the tray icon or
+        // a glance at the taskbar is enough to see how far along it all is.
+        if self.taskbar_at.elapsed() >= Duration::from_millis(400) {
+            self.taskbar_at = Instant::now();
+            let (done, total) = self.manager.batch_progress();
+            match self.window.as_ref().filter(|_| total > 0) {
+                Some(window) => self.taskbar.set(
+                    window.handle(),
+                    done,
+                    total,
+                    self.manager.downloading_count() == 0,
+                ),
+                None => self.taskbar.clear(),
+            }
         }
 
         let (weekday, minute) = store::local_now();
