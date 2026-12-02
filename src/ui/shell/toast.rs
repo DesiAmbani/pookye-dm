@@ -27,7 +27,7 @@ impl App {
             .interactable(false)
             .show(ctx, |ui| {
                 let tint = if bad {
-                    Color32::from_rgb(0xFF, 0x8F, 0x9E)
+                    Color32::from_rgb(0xE3, 0xA0, 0x8F)
                 } else {
                     brand::INK
                 };
@@ -40,7 +40,7 @@ impl App {
                     ))
                     .stroke(Stroke::new(
                         1.0_f32,
-                        Color32::from_rgba_unmultiplied(255, 46, 116, (110.0 * alpha) as u8),
+                        Color32::from_rgba_unmultiplied(217, 180, 115, (110.0 * alpha) as u8),
                     ))
                     .corner_radius(CornerRadius::same(brand::R_CARD))
                     .inner_margin(Margin::symmetric(18, 10))

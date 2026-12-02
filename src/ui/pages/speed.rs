@@ -6,7 +6,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     page_heading(
         ui,
         "Speed",
-        "All downloads together, over every connection.",
+        "Your connection's traffic, and each download's share of it.",
     );
     ui.add_space(14.0);
 
@@ -69,7 +69,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
 
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        metric(ui, "Average speed", format_speed(app.manager.total_speed()));
+        metric(ui, "Download speed", format_speed(app.manager.total_speed()));
         metric(ui, "Downloaded", format_bytes(app.manager.total_downloaded()));
         metric(
             ui,
@@ -91,20 +91,34 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Speed, last 90 seconds")
+                RichText::new("Your network, last 90 seconds")
                     .font(brand::medium(12.5))
                     .color(brand::INK),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format_speed(app.manager.total_speed()))
-                        .font(brand::semi(14.0))
+                    RichText::new(format!("Up  {}", format_speed(app.system_up)))
+                        .font(brand::medium(12.0))
+                        .color(brand::MUTED),
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(format!("Down  {}", format_speed(app.system_down)))
+                        .font(brand::semi(13.0))
                         .color(brand::ACCENT_BRIGHT),
                 );
             });
         });
         ui.add_space(8.0);
-        w::sparkline(ui, &app.manager.speed_history, 96.0);
+        w::network_chart(ui, &app.net_down, &app.net_up, 96.0);
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(
+                "Every adapter on this PC, sampled once a second · gold is download, grey is upload.",
+            )
+            .size(10.2)
+            .color(brand::DIM),
+        );
     });
 
     ui.add_space(12.0);

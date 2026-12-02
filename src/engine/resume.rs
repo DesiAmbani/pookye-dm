@@ -117,6 +117,9 @@ pub struct SavedContext {
     pub referer: Option<String>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// The quality a video page was asked for, so a restart keeps it.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 impl From<&RequestContext> for SavedContext {
@@ -125,6 +128,7 @@ impl From<&RequestContext> for SavedContext {
             cookies: context.cookies.clone(),
             referer: context.referer.clone(),
             user_agent: context.user_agent.clone(),
+            format: context.format.clone(),
         }
     }
 }
@@ -135,6 +139,7 @@ impl SavedContext {
             cookies: self.cookies.clone(),
             referer: self.referer.clone(),
             user_agent: self.user_agent.clone(),
+            format: self.format.clone(),
         }
     }
 }
@@ -226,6 +231,7 @@ mod tests {
                 cookies: Some("a=b".to_string()),
                 referer: None,
                 user_agent: None,
+                format: None,
             },
         }
     }

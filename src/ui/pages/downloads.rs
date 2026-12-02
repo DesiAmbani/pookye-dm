@@ -5,26 +5,46 @@ use super::prelude::*;
 pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     let mut actions: Vec<Action> = Vec::new();
 
+    // The machine's own throughput in both directions, kept apart: a download
+    // manager reading "0 B/s" while a browser streams looks broken, and an
+    // upload must never be able to read as download speed.
     let speed = app.manager.total_speed();
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(
-                RichText::new(format_speed(speed))
-                    .font(brand::semi(30.0))
-                    .color(brand::INK),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("DOWNLOAD").size(9.0).color(brand::DIM));
+                    ui.label(
+                        RichText::new(format_speed(app.system_down))
+                            .font(brand::semi(26.0))
+                            .color(brand::INK),
+                    );
+                });
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("UPLOAD").size(9.0).color(brand::DIM));
+                    ui.label(
+                        RichText::new(format_speed(app.system_up))
+                            .font(brand::semi(26.0))
+                            .color(brand::MUTED),
+                    );
+                });
+            });
             ui.label(
                 RichText::new(if speed > 0.0 {
                     format!(
-                        "{} active · {} streams per network",
+                        "Whole-PC network · {} active · {} from Pookye",
                         app.manager.downloading_count(),
-                        app.settings.connections
+                        format_speed(speed)
                     )
                 } else if app.settings.slow_mode {
-                    "Slow mode is holding downloads back".to_string()
+                    "Whole-PC network · slow mode is holding downloads back".to_string()
                 } else {
-                    "Nothing downloading".to_string()
+                    "Whole-PC network · nothing downloading".to_string()
                 })
                 .size(11.2)
                 .color(brand::DIM),
@@ -32,7 +52,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pill(ui, "New download", Pill::Primary) {
-                app.open_add();
+                app.open_quick(ui.ctx());
             }
             if pill(ui, "Resume all", Pill::Quiet) {
                 actions.push(Action::ResumeAll);

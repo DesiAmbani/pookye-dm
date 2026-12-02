@@ -74,6 +74,7 @@ impl AddRequest {
                 .user_agent
                 .clone()
                 .filter(|a| !a.trim().is_empty()),
+            format: None,
         }
     }
 }

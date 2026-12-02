@@ -1,10 +1,10 @@
 //! Palette, typography, flat surfaces and the window backdrop.
 //!
-//! The interface is mostly black: solid near-black surfaces, no gradients, no
-//! frosted sheets and no drop shadows. Pink carries the remaining weight — a
-//! deep rose for buttons and selected fills, and one bright pink reserved for
-//! the primary action and the live figures. The brand mark is embedded as a PNG
-//! so the binary stays self-contained.
+//! The interface is mostly charcoal: solid near-black surfaces, no gradients,
+//! no frosted sheets and no drop shadows. Warm metal carries the remaining
+//! weight — a deep bronze for buttons and selected fills, and one champagne
+//! gold reserved for the primary action and the live figures. The brand mark is
+//! embedded as a PNG so the binary stays self-contained.
 
 use std::sync::Arc;
 
@@ -13,31 +13,31 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 
-/// The window background: flat black.
-pub const BG: Color32 = Color32::BLACK;
-/// A flat card / panel surface: black with a hint of rose.
-pub const SURFACE: Color32 = Color32::from_rgb(0x15, 0x14, 0x16);
+/// The window background: flat charcoal.
+pub const BG: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0B);
+/// A flat card / panel surface: charcoal with a hint of warmth.
+pub const SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
 /// A raised control or a tile inside a card.
-pub const SURFACE_RAISED: Color32 = Color32::from_rgb(0x1E, 0x1B, 0x1D);
-/// The secondary colour: a deep rose used for secondary buttons and selections.
-pub const ROSE: Color32 = Color32::from_rgb(0x7C, 0x2D, 0x48);
-/// A very dark rose, for selected rows and quiet fills.
-pub const ROSE_DEEP: Color32 = Color32::from_rgb(0x32, 0x17, 0x22);
-/// The bright pink: primary buttons, progress and live figures only.
-pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x2E, 0x74);
-/// A lighter pink for text that needs to pop on black.
-pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x8A);
-/// Primary text.
-pub const INK: Color32 = Color32::from_rgb(0xF7, 0xF3, 0xF5);
+pub const SURFACE_RAISED: Color32 = Color32::from_rgb(0x1D, 0x1C, 0x1E);
+/// The secondary colour: a deep bronze used for secondary buttons and selections.
+pub const ROSE: Color32 = Color32::from_rgb(0x6B, 0x55, 0x33);
+/// A very dark bronze, for selected rows and quiet fills.
+pub const ROSE_DEEP: Color32 = Color32::from_rgb(0x2B, 0x23, 0x18);
+/// The champagne gold: primary buttons, progress and live figures only.
+pub const ACCENT: Color32 = Color32::from_rgb(0xD9, 0xB4, 0x73);
+/// A lighter champagne for text that needs to pop on charcoal.
+pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(0xF0, 0xD6, 0x9E);
+/// Primary text: warm white rather than pure white.
+pub const INK: Color32 = Color32::from_rgb(0xF6, 0xF2, 0xE8);
 /// Secondary text.
-pub const MUTED: Color32 = Color32::from_rgb(0xC3, 0xA6, 0xB1);
+pub const MUTED: Color32 = Color32::from_rgb(0xC4, 0xB9, 0xA4);
 /// Tertiary text, labels and hints.
-pub const DIM: Color32 = Color32::from_rgb(0x8A, 0x6E, 0x79);
+pub const DIM: Color32 = Color32::from_rgb(0x8C, 0x82, 0x70);
 /// A warm amber, kept for one job: a saved file that has gone missing.
-pub const WARN: Color32 = Color32::from_rgb(0xF2, 0xB4, 0x4C);
+pub const WARN: Color32 = Color32::from_rgb(0xE9, 0xA8, 0x4E);
 
 /// The sidebar and status bar: one step off the background, edge to edge.
-pub const PANEL: Color32 = Color32::from_rgb(0x11, 0x10, 0x12);
+pub const PANEL: Color32 = Color32::from_rgb(0x10, 0x10, 0x11);
 
 /// One set of window metrics, so every bar and page lines up.
 pub const TITLE_H: f32 = 48.0;
@@ -61,7 +61,7 @@ pub fn glass_raised() -> Color32 {
 
 /// The 1 px rule drawn around flat surfaces.
 pub fn hairline() -> Color32 {
-    Color32::from_rgb(0x2B, 0x24, 0x28)
+    Color32::from_rgb(0x2D, 0x2A, 0x24)
 }
 
 /// The standard card surface: flat fill, hairline, no shadow.
@@ -161,8 +161,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     widgets.inactive.weak_bg_fill = glass_raised();
     widgets.inactive.bg_stroke = Stroke::new(1.0_f32, hairline());
     widgets.inactive.corner_radius = CornerRadius::same(R_PILL);
-    widgets.hovered.bg_fill = Color32::from_rgb(0x2A, 0x1D, 0x24);
-    widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2A, 0x1D, 0x24);
+    widgets.hovered.bg_fill = Color32::from_rgb(0x2A, 0x25, 0x1B);
+    widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2A, 0x25, 0x1B);
     widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ROSE);
     widgets.hovered.corner_radius = CornerRadius::same(R_PILL);
     widgets.active.bg_fill = ROSE;

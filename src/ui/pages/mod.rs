@@ -1,4 +1,4 @@
-//! The six pages reachable from the sidebar, one module each.
+//! The pages reachable from the sidebar, one module each.
 
 mod about;
 mod downloads;
@@ -17,6 +17,7 @@ pub(crate) fn draw(app: &mut App, ui: &mut egui::Ui) {
         Page::Downloads => downloads::draw(app, ui),
         Page::Speed => speed::draw(app, ui),
         Page::Networks => networks::draw(app, ui),
+        Page::Games => crate::ui::games::draw(ui),
         Page::Schedule => schedule::draw(app, ui),
         Page::Settings => settings::draw(app, ui),
         Page::About => about::draw(app, ui),

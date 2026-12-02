@@ -39,6 +39,9 @@ pub struct Job {
     pub progress: Arc<Progress>,
     pub speed: f64,
     pub peak: f64,
+    /// Smoothed seconds left, so the row's estimate counts down instead of
+    /// being rewritten by every sample.
+    pub eta: Option<f64>,
     pub started_at: Instant,
     pub finished_at: Option<u64>,
     /// Wall clock of the moment the transfer began, so a finished job can still
@@ -223,6 +226,7 @@ impl Manager {
             progress: Arc::new(Progress::new()),
             speed: 0.0,
             peak: 0.0,
+            eta: None,
             started_at: Instant::now(),
             finished_at: None,
             started_secs: 0,
@@ -273,6 +277,7 @@ impl Manager {
         job.sampled_bytes = job.progress.bytes();
         job.speed = 0.0;
         job.peak = 0.0;
+        job.eta = None;
         job.history.clear();
         job.history_at = Instant::now();
 
@@ -282,9 +287,12 @@ impl Manager {
         let folder = job.folder.clone();
         let requested = job.requested_name.clone();
         let resume = job.resume.take();
+        let format = job.context.format.clone();
         let handle = if is_video {
             // A video page has no byte map to carry on from; it fetches again.
-            thread::spawn(move || video_supervisor(url, folder, requested, progress, slot))
+            thread::spawn(move || {
+                video_supervisor(url, folder, requested, progress, slot, format)
+            })
         } else {
             let per_network = job.per_network;
             let binds = job.binds.clone();
@@ -345,6 +353,7 @@ impl Manager {
                 }
                 job.status = Status::Paused;
                 job.speed = 0.0;
+                job.eta = None;
             }
         }
     }
@@ -387,6 +396,7 @@ impl Manager {
                 job.progress.pause.store(false, Ordering::Relaxed);
                 job.status = Status::Cancelled;
                 job.speed = 0.0;
+                job.eta = None;
                 // Freeze the end time, so the summary tiles stop counting.
                 job.finished_at = Some(now_secs());
                 job.run_secs = Some(job.started_at.elapsed().as_secs_f64());
@@ -430,6 +440,7 @@ impl Manager {
             job.started = false;
             job.speed = 0.0;
             job.peak = 0.0;
+            job.eta = None;
             job.finished_at = None;
             job.started_secs = 0;
             job.run_secs = None;
@@ -468,8 +479,16 @@ impl Manager {
                 let elapsed = job.sampled_at.elapsed().as_secs_f64();
                 if elapsed >= 0.25 {
                     let delta = bytes.saturating_sub(job.sampled_bytes) as f64;
-                    job.speed = delta / elapsed;
-                    job.peak = job.peak.max(job.speed);
+                    let sample = delta / elapsed;
+                    // A quarter-second sample is noisy. A weighted average
+                    // settles in about two seconds, which keeps the speed and
+                    // the estimate still while still following a real change.
+                    job.speed = if job.speed > 0.0 {
+                        job.speed * 0.62 + sample * 0.38
+                    } else {
+                        sample
+                    };
+                    job.peak = job.peak.max(sample);
                     job.sampled_bytes = bytes;
                     job.sampled_at = Instant::now();
                     let counts = job.network_bytes();
@@ -483,8 +502,20 @@ impl Manager {
                         .collect();
                     job.net_sampled = counts;
                 }
+                // The estimate is averaged too, and only ever in seconds left:
+                // recomputing it from the raw rate made it jump every frame.
+                if total > 0 && job.speed > 1.0 && bytes < total {
+                    let target = (total - bytes) as f64 / job.speed;
+                    job.eta = Some(match job.eta {
+                        Some(old) => old + (target - old) * 0.15,
+                        None => target,
+                    });
+                } else {
+                    job.eta = None;
+                }
             } else {
                 job.speed = 0.0;
+                job.eta = None;
             }
 
             if job.status == Status::Downloading && job.history_at.elapsed().as_secs_f32() >= 1.0 {
@@ -800,6 +831,7 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
         progress,
         speed: 0.0,
         peak: 0.0,
+        eta: None,
         started_at: Instant::now(),
         finished_at: None,
         started_secs: 0,
@@ -869,6 +901,7 @@ impl Job {
             progress: self.progress.clone(),
             speed: 0.0,
             peak: self.peak,
+            eta: None,
             started_at: self.started_at,
             finished_at: self.finished_at,
             started_secs: self.started_secs,
@@ -969,6 +1002,9 @@ impl Job {
     }
 
     pub fn seconds_left(&self) -> Option<f64> {
+        if let Some(eta) = self.eta {
+            return Some(eta);
+        }
         let total = self.progress.total();
         let bytes = self.progress.bytes();
         if total == 0 || self.speed <= 1.0 || bytes >= total {

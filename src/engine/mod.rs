@@ -129,6 +129,8 @@ pub struct RequestContext {
     pub cookies: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    /// The yt-dlp format selector a video page was asked for, if chosen.
+    pub format: Option<String>,
 }
 
 /// One byte range of a job. `done` counts bytes written inside the range.
@@ -329,12 +331,18 @@ pub fn format_eta(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return String::new();
     }
-    if seconds < 60.0 {
-        format!("{}s left", seconds.ceil() as u64)
-    } else if seconds < 3600.0 {
-        format!("{}m left", (seconds / 60.0).ceil() as u64)
+    // Quantised on purpose: a countdown that rewrites itself four times a
+    // second reads as broken. The buckets get coarser as the wait grows, since
+    // the estimate is only ever a guess.
+    let total = seconds.round();
+    if total < 60.0 {
+        format!("{}s left", ((total / 5.0).round() as u64 * 5).max(5))
+    } else if total < 600.0 {
+        format!("{}m left", (total / 60.0).round().max(1.0) as u64)
+    } else if total < 3600.0 {
+        format!("{}m left", (total / 300.0).round().max(1.0) as u64 * 5)
     } else {
-        format!("{:.1}h left", seconds / 3600.0)
+        format!("{:.1}h left", (total / 360.0).round() / 10.0)
     }
 }
 

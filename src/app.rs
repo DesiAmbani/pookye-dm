@@ -16,6 +16,7 @@ pub(crate) enum Page {
     Downloads,
     Speed,
     Networks,
+    Games,
     Schedule,
     Settings,
     About,
@@ -101,6 +102,20 @@ pub(crate) struct App {
     notifier: crate::notify::Notifier,
     /// Jobs already announced as failed, so one failure is not repeated.
     failed_seen: HashSet<u64>,
+    /// The machine's own network throughput, read from the adapter counters.
+    net: crate::netstat::NetStat,
+    /// Bytes per second in, over every adapter.
+    pub(crate) system_down: f64,
+    /// Bytes per second out, over every adapter.
+    pub(crate) system_up: f64,
+    /// One sample a second in each direction, for the Speed page chart.
+    pub(crate) net_down: Vec<f32>,
+    pub(crate) net_up: Vec<f32>,
+    net_history_at: Instant,
+    /// The small New download card, and where it was opened.
+    pub(crate) show_quick: bool,
+    pub(crate) quick_pos: Option<egui::Pos2>,
+    pub(crate) quick_fresh: bool,
 }
 
 impl App {
@@ -163,6 +178,15 @@ impl App {
             taskbar_at: Instant::now(),
             notifier: crate::notify::Notifier::new(),
             failed_seen: HashSet::new(),
+            net: crate::netstat::NetStat::new(),
+            system_down: 0.0,
+            system_up: 0.0,
+            net_down: Vec::new(),
+            net_up: Vec::new(),
+            net_history_at: Instant::now(),
+            show_quick: false,
+            quick_pos: None,
+            quick_fresh: false,
         }
     }
 
@@ -366,6 +390,16 @@ impl App {
             self.notify("Paste a link to a file first.", true);
             return;
         }
+        // A video page is not one file: open the sheet on it so a quality can
+        // be picked, rather than queueing whatever the site defaults to.
+        if engine::is_video_url(&url) {
+            self.open_add();
+            self.add.url = url;
+            self.check_link();
+            self.notify("Choose a quality, then start the download.", false);
+            self.url_input.clear();
+            return;
+        }
         if self.start_download(url, None) {
             self.url_input.clear();
         }
@@ -375,6 +409,15 @@ impl App {
         self.adapters = engine::adapters::list();
         self.add = ProbeForm::new(&self.settings, &self.adapters);
         self.show_add = true;
+    }
+
+    /// Opens the small paste card at the pointer, or in the middle of the window
+    /// when the keyboard asked for it (Ctrl+N).
+    pub(crate) fn open_quick(&mut self, ctx: &egui::Context) {
+        let pointer = ctx.input(|input| input.pointer.hover_pos());
+        self.quick_pos = pointer.map(|point| point + egui::vec2(-90.0, 24.0));
+        self.quick_fresh = true;
+        self.show_quick = true;
     }
 
     pub(crate) fn check_link(&mut self) {
@@ -396,6 +439,7 @@ impl App {
         self.add.rx = Some(rx);
         self.add.error = None;
         self.add.info = None;
+        self.add.format = None;
     }
 
     fn poll_probe(&mut self) {
@@ -609,6 +653,22 @@ impl eframe::App for App {
         self.poll_clipboard();
         self.poll_probe();
 
+        // The whole machine's traffic, each direction on its own, so the
+        // headline reads like a network monitor even while Pookye is idle.
+        (self.system_down, self.system_up) = self.net.sample();
+        if self.net_history_at.elapsed().as_secs_f32() >= 1.0 {
+            for (history, value) in [
+                (&mut self.net_down, self.system_down),
+                (&mut self.net_up, self.system_up),
+            ] {
+                history.push(value as f32);
+                if history.len() > 90 {
+                    history.remove(0);
+                }
+            }
+            self.net_history_at = Instant::now();
+        }
+
         // The byte map is written while anything is unfinished, so a crash or a
         // kill leaves enough behind to carry on; two seconds of lost progress is
         // the most that can be.
@@ -630,14 +690,16 @@ impl eframe::App for App {
         }
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if self.show_add {
+            if self.show_quick {
+                self.show_quick = false;
+            } else if self.show_add {
                 self.show_add = false;
             } else if !self.selected.is_empty() {
                 self.selected.clear();
             }
         }
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N)) {
-            self.open_add();
+            self.open_quick(ctx);
         }
 
         self.title_bar(ctx);
@@ -658,6 +720,7 @@ impl eframe::App for App {
             .show(ctx, |ui| pages::draw(self, ui));
 
         dialog::draw(self, ctx);
+        crate::ui::quick::draw(self, ctx);
         self.toast(ctx);
 
 

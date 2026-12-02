@@ -43,9 +43,14 @@ with a queue, per-connection telemetry and a browser handoff.
   without `Range` support falls back to a single stream instead of failing.
 - **Link probing** — before a download starts, Pookye DM asks the server for the
   size, the suggested file name, media type and range support.
-- **Live telemetry** — total and per-stream speed, percentage, bytes and ETA, a
+- **Live telemetry** — per-download speed, percentage, bytes and a smoothed ETA, a
   time-left card in the sidebar while anything runs, and a speed chart of the last
   90 seconds on the Speed page.
+- **Whole-PC network speed** — the headline figures and that chart read the Windows
+  adapter counters, showing every program's traffic with download and upload kept
+  apart, so an upload burst never reads as download speed.
+- **Quick add** — *New download* opens a paste card where it was clicked: Enter or
+  *Start download* queues the link, and a video still asks for its quality.
 - **Per-download summary** — a finished or stopped download keeps its average speed,
   peak speed, elapsed time, stream count and a chart of its own speed samples.
 - **System-wide speed limit** — one shared bandwidth budget for every stream of every
@@ -69,7 +74,7 @@ with a queue, per-connection telemetry and a browser handoff.
   copy link, remove, and delete the partial file.
 - **Notice while out of sight** — with the window closed to the tray, a download
   that finishes or fails raises a small card in the corner of the screen: flat
-  surface, a bright pink bar for a finished file and the amber used elsewhere for a
+  surface, a champagne bar for a finished file and the amber used elsewhere for a
   failure. Clicking it brings the window back, and it closes itself after a few
   seconds.
 - **Progress on the taskbar button** — the queue's whole batch, not one file, so a
@@ -84,12 +89,17 @@ with a queue, per-connection telemetry and a browser handoff.
   right-clicked links to the app over a loopback API. The app hands back a token,
   the extension confirms it, and the cookies, referer and user-agent the browser
   held for the request are replayed so signed-in and hotlink-protected files work.
+- **Video quality choice** — a link on YouTube, Vimeo and similar sites is probed
+  with yt-dlp first, and the New download sheet lists the qualities the page offers
+  (up to six heights, best first, with an estimated size) before anything is queued.
+- **Arcade** — Tetris, Snake and Pac-Man on their own page, drawn in the app's chrome
+  but with the original arcade colours inside the boards.
 - **Flat dark interface** — a frameless window with its own title bar and squared-off
-  window edges, painted flat black. Panels and cards are solid near-black fills with a
-  single hairline; buttons are flat rectangles with no gradients, gloss or shadows.
-- **Brand-native** — mostly black, with a deep rose for secondary controls and one
-  bright pink reserved for the primary action, progress and live figures. The mark
-  ships as an embedded PNG (with the traced `assets/logo.svg` as its vector source).
+  window edges, painted flat charcoal. Panels and cards are solid near-black fills with
+  a single hairline; buttons are flat rectangles with no gradients, gloss or shadows.
+- **Brand-native** — charcoal and warm metal: a deep bronze for secondary controls and
+  one champagne gold reserved for the primary action, progress and live figures. The
+  mark ships as an embedded PNG (with the traced `assets/logo.svg` as its vector source).
   Text is set in Inter (400/500/600), bundled with the binary.
 
 ## Pages
@@ -97,10 +107,11 @@ with a queue, per-connection telemetry and a browser handoff.
 | Page | What it holds |
 | --- | --- |
 | **Downloads** | Paste bar, search and category filters, download rows with per-stream bars, batch actions |
-| **Speed** | System-wide limit, presets, average speed and each download's share |
+| **Speed** | System-wide limit, presets, the PC's network chart and each download's share |
 | **Networks** | Contribution per network, then per connection: range, bytes and completion |
 | **Schedule** | Concurrency limit and the waiting queue, with *Start now* |
 | **Settings** | Folder, segments per network, concurrency, clipboard watch, history |
+| **Arcade** | Tetris, Snake and Pac-Man, played with the arrow keys or WASD |
 | **About** | Version, licence, source and lineage |
 
 ## Build from source
@@ -196,17 +207,17 @@ Sampled from the logo and weighted 60 / 30 / 10 across the UI:
 
 | Role | Colour |
 | --- | --- |
-| Window background (60%) | `#0A0A0C` |
-| Card / panel surface | `#151416` |
-| Raised control / tile | `#1E1B1D` |
+| Window background (60%) | `#0A0A0B` |
+| Card / panel surface | `#141416` |
+| Raised control / tile | `#1D1C1E` |
 | Input well | `#0E0D0F` |
-| Deep rose, secondary buttons and selections (30%) | `#7C2D48` |
-| Selected row / quiet fill | `#321722` |
-| Bright pink, primary action and live figures (10%) | `#FF2E74` |
-| Hairline | `#2B2428` |
-| Primary text | `#F7F3F5` |
-| Secondary text | `#C3A6B1` |
-| Labels, hints | `#8A6E79` |
+| Deep bronze, secondary buttons and selections (30%) | `#6B5533` |
+| Selected row / quiet fill | `#2B2318` |
+| Champagne gold, primary action and live figures (10%) | `#D9B473` |
+| Hairline | `#2D2A24` |
+| Primary text | `#F6F2E8` |
+| Secondary text | `#C4B9A4` |
+| Labels, hints | `#8C8270` |
 
 ## Project layout
 
@@ -216,9 +227,11 @@ or a fix touches one file instead of a thousand-line one:
 ```
 src/main.rs                 entry point: declares the modules and opens the window
 src/app.rs                  App state: settings, manager, selection, shortcuts, frame loop
+src/netstat.rs              whole-PC throughput from the Windows interface counters
 
 src/ui/brand.rs             palette, flat surfaces, fonts, backdrop, logo texture
 src/ui/dialog.rs            New download sheet and link probing
+src/ui/quick.rs             the New download paste card
 src/ui/pages/mod.rs         page dispatch
 src/ui/pages/downloads.rs   paste bar, filters, batch actions, rows
 src/ui/pages/speed.rs       system-wide limit and per-download share
@@ -322,7 +335,7 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
 - The notification card only appears while the window is closed to the tray; with the
   window open, a finished download is announced by the in-app notice. The card and
   the taskbar progress are Windows-only, and the taskbar bar is drawn by Windows, so
-  it takes the system accent colour rather than the brand pink.
+  it takes the system accent colour rather than the brand gold.
 - The window draws its own chrome: the native caption and resize frame are removed
   from the window handle, because Windows otherwise lays the drawn surface out inside
   that frame and shifts it. All four sides and corners are resized by the app itself

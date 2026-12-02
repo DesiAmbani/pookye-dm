@@ -22,6 +22,8 @@ pub(crate) struct ProbeForm {
     pub(crate) per_network: usize,
     /// One flag per adapter in `App::adapters`.
     pub(crate) networks: Vec<bool>,
+    /// The yt-dlp selector picked in the quality list; None means the best.
+    pub(crate) format: Option<String>,
     pub(crate) checking: bool,
     pub(crate) rx: Option<Receiver<Result<engine::ProbeInfo, String>>>,
     pub(crate) info: Option<engine::ProbeInfo>,
@@ -43,6 +45,7 @@ impl ProbeForm {
             folder: settings.folder.clone(),
             per_network: settings.connections,
             networks,
+            format: None,
             checking: false,
             rx: None,
             info: None,
@@ -201,6 +204,40 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                 )
             };
             ui.label(RichText::new(line).size(11.2).color(colour));
+
+            // A video page has no single file to fetch: the quality is chosen
+            // here, before the job is queued, instead of in a retry later.
+            let formats = app
+                .add
+                .info
+                .as_ref()
+                .map(|info| info.formats.clone())
+                .unwrap_or_default();
+            if !formats.is_empty() {
+                ui.add_space(10.0);
+                widgets::section_label(ui, "Quality");
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (index, format) in formats.iter().enumerate() {
+                        let chosen = match &app.add.format {
+                            Some(id) => id == &format.id,
+                            None => index == 0,
+                        };
+                        if widgets::chip(ui, &format.label, chosen) {
+                            app.add.format = Some(format.id.clone());
+                        }
+                    }
+                });
+                let detail = formats
+                    .iter()
+                    .find(|format| Some(&format.id) == app.add.format.as_ref())
+                    .or_else(|| formats.first())
+                    .map(|format| format.detail.clone())
+                    .unwrap_or_default();
+                ui.add_space(3.0);
+                ui.label(RichText::new(detail).size(10.4).color(brand::DIM));
+            }
 
             ui.add_space(12.0);
             widgets::divider(ui);
@@ -367,15 +404,14 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         } else {
             app.add.per_network
         };
-        match app.manager.add_bound(
-            url,
-            name,
-            &folder,
-            per,
-            binds,
-            labels,
-            crate::engine::RequestContext::default(),
-        ) {
+        let context = crate::engine::RequestContext {
+            format: app.add.format.clone(),
+            ..Default::default()
+        };
+        match app
+            .manager
+            .add_bound(url, name, &folder, per, binds, labels, context)
+        {
             Ok(_) => {
                 app.settings.folder = app.add.folder.clone();
                 app.settings.connections = per;

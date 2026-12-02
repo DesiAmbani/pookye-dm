@@ -11,6 +11,7 @@ pub(crate) enum Icon {
     Clock,
     Settings,
     Info,
+    Game,
     Check,
     Alert,
     Play,
@@ -127,6 +128,21 @@ pub(crate) fn icon(painter: &egui::Painter, rect: Rect, kind: Icon, color: Color
                 [c + Vec2::new(0.0, -r * 0.1), c + Vec2::new(0.0, r * 0.45)],
                 Stroke::new(1.7_f32, color),
             );
+        }
+        Icon::Game => {
+            // A d-pad: a cross with two buttons beside it.
+            painter.rect_filled(
+                Rect::from_center_size(c, Vec2::new(r * 0.62, r * 1.5)),
+                CornerRadius::same(1),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(c, Vec2::new(r * 1.5, r * 0.62)),
+                CornerRadius::same(1),
+                color,
+            );
+            painter.circle_filled(c + Vec2::new(r * 0.92, -r * 0.36), 1.5, color);
+            painter.circle_filled(c + Vec2::new(r * 0.92, r * 0.36), 1.5, color);
         }
         Icon::Play => {
             painter.add(egui::Shape::convex_polygon(

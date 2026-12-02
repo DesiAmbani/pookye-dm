@@ -8,6 +8,7 @@ mod actions;
 mod api;
 mod app;
 mod engine;
+mod netstat;
 mod notify;
 mod store;
 mod taskbar;

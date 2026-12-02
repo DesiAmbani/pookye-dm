@@ -107,7 +107,7 @@ impl App {
                             widgets::Pill::Primary,
                             ui.available_width(),
                         ) {
-                            self.open_add();
+                            self.open_quick(ui.ctx());
                         }
 
                         ui.add_space(10.0);
@@ -133,6 +133,7 @@ impl App {
                             (Page::Schedule, widgets::Icon::Clock, "Schedule"),
                             (Page::Speed, widgets::Icon::Speed, "Speed"),
                             (Page::Networks, widgets::Icon::Network, "Networks"),
+                            (Page::Games, widgets::Icon::Game, "Arcade"),
                             (Page::About, widgets::Icon::Info, "About"),
                         ] {
                             if widgets::nav(ui, icon, label, self.page == page, None) {

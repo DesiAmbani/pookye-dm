@@ -74,8 +74,7 @@ pub(crate) fn download_row(
                     // way to the badge instead of pushing it out of the row.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let room = (ui.available_width() - status_width(job.status) - 8.0)
-                            .max(80.0);
+                        let room = (ui.available_width() - status_width(ui, job.status) - 8.0).max(0.0);
                         ui.scope(|ui| {
                             ui.set_max_width(room);
                             ui.add(
@@ -141,7 +140,7 @@ pub(crate) fn download_row(
                 match job.status {
                     Status::Completed => brand::mix(brand::ACCENT, Color32::WHITE, 0.25),
                     Status::Paused | Status::Cancelled => brand::mix(brand::ACCENT, brand::BG, 0.45),
-                    Status::Failed => Color32::from_rgb(0xFF, 0x6B, 0x6B),
+                    Status::Failed => Color32::from_rgb(0xD9, 0x70, 0x5F),
                     _ => brand::ACCENT,
                 },
             );
@@ -149,7 +148,11 @@ pub(crate) fn download_row(
             // QDM shows the ranges at work under the bar; the expanded row has
             // the same tracks with their labels, so only one copy is drawn.
             if !expanded && job.status == Status::Downloading {
-                streams(ui, job);
+                let segments = job.progress.snapshot_segments();
+                if segments.len() > 1 {
+                    ui.add_space(5.0);
+                    segment_strip(ui, job.id, &segments, 2.0);
+                }
             }
 
             ui.add_space(6.0);
@@ -177,7 +180,7 @@ pub(crate) fn download_row(
                     RichText::new(facts.join("  ·  "))
                         .size(10.8)
                         .color(if job.error.is_some() {
-                            Color32::from_rgb(0xFF, 0x8F, 0x9E)
+                            Color32::from_rgb(0xE3, 0xA0, 0x8F)
                         } else {
                             brand::DIM
                         }),
@@ -227,26 +230,7 @@ pub(crate) fn download_row(
                             .color(brand::DIM),
                     );
                     ui.add_space(5.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let width = (ui.available_width() - (segments.len() as f32 - 1.0) * 4.0)
-                            / segments.len() as f32;
-                        for (index, (length, done, _start, _network)) in
-                            segments.iter().enumerate()
-                        {
-                            let part = if *length == 0 {
-                                0.0
-                            } else {
-                                (*done as f32 / *length as f32).clamp(0.0, 1.0)
-                            };
-                            segment(
-                                ui,
-                                egui::Id::new(("seg", job.id, index)),
-                                part,
-                                width.max(3.0),
-                            );
-                        }
-                    });
+                    segment_strip(ui, job.id, &segments, 4.0);
                     ui.add_space(10.0);
                 }
                 // QDM's strip: what the file weighs, what carried it, and the
@@ -313,30 +297,21 @@ pub(crate) fn download_row(
     action
 }
 
-/// The ranges of a running download, as thin tracks under the progress bar, so
-/// the parallelism shows without opening the row.
-fn streams(ui: &mut Ui, job: &Job) {
-    let segments = job.progress.snapshot_segments();
-    if segments.len() < 2 {
-        return;
-    }
-    ui.add_space(5.0);
+/// A job's ranges as one thin track each, spread evenly across the row: the
+/// strip under a running download's bar, and the same tracks in the expanded
+/// row under their heading. `gap` is the space between tracks.
+fn segment_strip(ui: &mut Ui, job_id: u64, segments: &[(u64, u64, u64, usize)], gap: f32) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let gap = 2.0 * (segments.len() as f32 - 1.0);
-        let width = (ui.available_width() - gap) / segments.len() as f32;
-        for (index, (length, done, _start, _network)) in segments.iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = gap;
+        let width =
+            (ui.available_width() - gap * (segments.len() as f32 - 1.0)) / segments.len() as f32;
+        for (index, (length, done, ..)) in segments.iter().enumerate() {
             let part = if *length == 0 {
                 0.0
             } else {
-                (*done as f32 / *length as f32).clamp(0.0, 1.0)
+                *done as f32 / *length as f32
             };
-            segment(
-                ui,
-                egui::Id::new(("row-seg", job.id, index)),
-                part,
-                width.max(2.0),
-            );
+            segment(ui, egui::Id::new(("row-seg", job_id, index)), part, width);
         }
     });
 }
@@ -599,7 +574,7 @@ fn file_tile(ui: &mut Ui, name: &str, size: f32) {
     painter.rect_filled(
         rect,
         corner,
-        Color32::from_rgba_unmultiplied(255, 240, 246, 20),
+        Color32::from_rgba_unmultiplied(246, 238, 222, 18),
     );
     painter.rect_stroke(
         rect,
@@ -619,7 +594,10 @@ fn file_tile(ui: &mut Ui, name: &str, size: f32) {
 /// The state badge as the row shows it: compact enough to sit on the name line.
 pub(crate) fn status_badge(ui: &mut Ui, status: Status) {
     let color = status_colour(status);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(status_width(status), 18.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(status_width(ui, status), 18.0),
+        Sense::hover(),
+    );
     let painter = ui.painter();
     painter.rect_filled(
         rect,
@@ -640,14 +618,25 @@ pub(crate) fn status_badge(ui: &mut Ui, status: Status) {
     );
 }
 
-fn status_width(status: Status) -> f32 {
-    status.label().len() as f32 * 5.9 + 24.0
+/// A status label as actually laid out at `size`, so a badge or pill sizes
+/// itself to its text instead of a character-count guess.
+fn label_width(ui: &Ui, status: Status, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(status.label().to_owned(), brand::medium(size), status_colour(status))
+        .size()
+        .x
+}
+
+/// The badge's width: its label as laid out, plus the dot and paddings either
+/// side of it, so a long label cannot spill past its own rounded box.
+fn status_width(ui: &Ui, status: Status) -> f32 {
+    label_width(ui, status, 9.6) + 26.0
 }
 
 pub(crate) fn status_pill(ui: &mut Ui, status: Status) {
     let color = status_colour(status);
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(status.label().len() as f32 * 6.6 + 26.0, 22.0),
+        Vec2::new(label_width(ui, status, 10.5) + 26.0, 22.0),
         Sense::hover(),
     );
     let painter = ui.painter();
@@ -674,7 +663,7 @@ pub(crate) fn status_colour(status: Status) -> Color32 {
     match status {
         Status::Downloading => brand::ACCENT_BRIGHT,
         Status::Queued | Status::Paused | Status::Cancelled => brand::MUTED,
-        Status::Completed => Color32::from_rgb(0x7A, 0xE0, 0xB0),
-        Status::Failed => Color32::from_rgb(0xFF, 0x8F, 0x9E),
+        Status::Completed => Color32::from_rgb(0x8F, 0xC9, 0xA8),
+        Status::Failed => Color32::from_rgb(0xE3, 0xA0, 0x8F),
     }
 }

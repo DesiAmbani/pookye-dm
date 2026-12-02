@@ -39,7 +39,7 @@ pub(crate) fn pill_sized(ui: &mut Ui, label: &str, kind: Pill, min_width: f32) -
     let (fill, text, border) = match kind {
         Pill::Primary => (
             brand::mix(brand::ACCENT, brand::ACCENT_BRIGHT, hover * 0.6),
-            Color32::from_rgb(0x12, 0x05, 0x0B),
+            Color32::from_rgb(0x1A, 0x13, 0x06),
             None,
         ),
         Pill::Glass => (
@@ -161,7 +161,7 @@ pub(crate) fn check(ui: &mut Ui, salt: impl std::hash::Hash, selected: bool) -> 
         Stroke::new(
             1.2_f32,
             brand::mix(
-                Color32::from_rgba_unmultiplied(255, 232, 242, 92),
+                Color32::from_rgba_unmultiplied(255, 243, 219, 92),
                 brand::ACCENT_BRIGHT,
                 t,
             ),

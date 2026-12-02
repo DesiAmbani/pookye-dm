@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::download::{sanitize_name, set_error, unique_path};
+use super::download::{sanitize_name, set_error, unique_path, FormatOption};
 use super::{now_secs, ProbeInfo, Progress};
 
 /// The original's answer when the tools are missing.
@@ -229,6 +229,79 @@ struct Video {
     title: String,
     total: Option<u64>,
     is_live: bool,
+    formats: Vec<FormatOption>,
+}
+
+fn size_of(format: &serde_json::Value) -> Option<u64> {
+    format
+        .get("filesize")
+        .and_then(serde_json::Value::as_u64)
+        .or_else(|| format.get("filesize_approx").and_then(serde_json::Value::as_u64))
+}
+
+/// The page's qualities, best first: one entry per height, with the best video
+/// track at that height and the page's best audio track added to its size.
+/// Only heights a person would pick are listed, so the sheet stays short.
+fn formats_of(value: &serde_json::Value) -> Vec<FormatOption> {
+    let Some(list) = value.get("formats").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let audio = list
+        .iter()
+        .filter(|format| {
+            format.get("vcodec").and_then(serde_json::Value::as_str) == Some("none")
+                && format
+                    .get("acodec")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|codec| codec != "none")
+        })
+        .filter_map(size_of)
+        .max();
+
+    let mut tracks: Vec<(u32, u64)> = Vec::new();
+    for format in list {
+        if format.get("vcodec").and_then(serde_json::Value::as_str) == Some("none") {
+            continue;
+        }
+        let Some(height) = format.get("height").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let height = height as u32;
+        if !(144..=4320).contains(&height) {
+            continue;
+        }
+        let size = size_of(format).unwrap_or(0);
+        match tracks.iter_mut().find(|(known, _)| *known == height) {
+            Some((_, kept)) => *kept = (*kept).max(size),
+            None => tracks.push((height, size)),
+        }
+    }
+    tracks.sort_by(|a, b| b.0.cmp(&a.0));
+    tracks.truncate(6);
+    tracks
+        .into_iter()
+        .map(|(height, size)| {
+            let total = match (size, audio) {
+                (0, _) => None,
+                (size, Some(audio)) => Some(size + audio),
+                (size, None) => Some(size),
+            };
+            // Prefer mp4/m4a so the finished file remuxes cleanly, and fall
+            // back to whatever the page has at that height.
+            let id = format!(
+                "bestvideo[height={height}][ext=mp4]+bestaudio[ext=m4a]/\
+                 bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+            );
+            FormatOption {
+                id,
+                label: format!("{height}p"),
+                detail: total
+                    .map(|bytes| super::format_bytes(bytes))
+                    .unwrap_or_else(|| "size unknown".to_string()),
+                total,
+            }
+        })
+        .collect()
 }
 
 fn dump(tools: &Tools, url: &str) -> Result<Video, String> {
@@ -239,8 +312,6 @@ fn dump(tools: &Tools, url: &str) -> Result<Video, String> {
         .arg("--skip-download")
         .arg("--socket-timeout")
         .arg("10")
-        .arg("-f")
-        .arg(FORMAT)
         .arg("--ffmpeg-location")
         .arg(&tools.ffmpeg_dir)
         .arg(url);
@@ -258,7 +329,13 @@ fn dump(tools: &Tools, url: &str) -> Result<Video, String> {
         serde_json::from_str(text[start..].trim()).map_err(|_| "yt-dlp gave no output".to_string())?;
 
     let number = |key: &str| value.get(key).and_then(serde_json::Value::as_u64);
-    let total = number("filesize").or_else(|| number("filesize_approx")).or_else(|| {
+    let formats = formats_of(&value);
+    let total = formats
+        .first()
+        .and_then(|format| format.total)
+        .or_else(|| number("filesize"))
+        .or_else(|| number("filesize_approx"))
+        .or_else(|| {
         value
             .get("requested_formats")
             .and_then(serde_json::Value::as_array)
@@ -282,6 +359,7 @@ fn dump(tools: &Tools, url: &str) -> Result<Video, String> {
             .get("is_live")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+        formats,
     })
 }
 
@@ -297,6 +375,7 @@ pub fn probe(url: &str) -> Result<ProbeInfo, String> {
         ranges: false,
         suggested: Some(format!("{}.mp4", sanitize_name(&video.title))),
         is_video: true,
+        formats: video.formats,
     })
 }
 
@@ -365,6 +444,7 @@ fn run(
     requested: Option<&str>,
     progress: &Arc<Progress>,
     name_slot: &Arc<Mutex<Option<String>>>,
+    format: Option<&str>,
 ) -> Result<(), String> {
     let tools = find_tools().ok_or_else(|| INSTALL_HINT.to_string())?;
     let video = dump(&tools, url)?;
@@ -394,7 +474,7 @@ fn run(
     let template = scratch.join(format!("{stem}.%(ext)s"));
     let mut cmd = command(&tools.yt_dlp);
     cmd.arg("-f")
-        .arg(FORMAT)
+        .arg(format.unwrap_or(FORMAT))
         .arg("--merge-output-format")
         .arg("mp4")
         .arg("--no-playlist")
@@ -484,8 +564,16 @@ pub fn supervisor(
     requested: Option<String>,
     progress: Arc<Progress>,
     file_name_slot: Arc<Mutex<Option<String>>>,
+    format: Option<String>,
 ) {
-    let result = run(&url, &folder, requested.as_deref(), &progress, &file_name_slot);
+    let result = run(
+        &url,
+        &folder,
+        requested.as_deref(),
+        &progress,
+        &file_name_slot,
+        format.as_deref(),
+    );
     if !progress.cancel.load(Ordering::Relaxed) {
         if let Err(message) = result {
             set_error(&progress, message);
@@ -506,6 +594,30 @@ mod tests {
         assert!(is_video_url("https://archive.org/details/some-film"));
         assert!(!is_video_url("https://example.com/video.mp4"));
         assert!(!is_video_url("https://notyoutube.com/watch?v=abc"));
+    }
+
+    #[test]
+    fn formats_are_grouped_by_height_with_sizes() {
+        let value: serde_json::Value = serde_json::from_str(
+            r#"{
+                "formats": [
+                    {"vcodec":"avc1","acodec":"none","height":1080,"filesize":50000000},
+                    {"vcodec":"vp9","acodec":"none","height":1080,"filesize":70000000},
+                    {"vcodec":"avc1","acodec":"none","height":720,"filesize_approx":20000000},
+                    {"vcodec":"none","acodec":"mp4a","ext":"m4a","filesize":3000000},
+                    {"vcodec":"none","acodec":"opus","ext":"webm","filesize":2000000}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let formats = formats_of(&value);
+        assert_eq!(formats.len(), 2);
+        assert_eq!(formats[0].label, "1080p");
+        // The best video track at that height plus the best audio track.
+        assert_eq!(formats[0].total, Some(73_000_000));
+        assert_eq!(formats[1].label, "720p");
+        assert_eq!(formats[1].total, Some(23_000_000));
+        assert!(formats[0].id.contains("height=1080"));
     }
 
     #[test]

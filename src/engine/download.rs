@@ -181,6 +181,16 @@ pub(crate) fn unique_path(folder: &Path, name: &str) -> PathBuf {
     folder.join(format!("{stem}-{}{ext}", now_secs()))
 }
 
+/// One pickable video quality, as yt-dlp names it: the selector to hand back
+/// when the choice is made, and what it costs.
+#[derive(Clone, Debug)]
+pub struct FormatOption {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub total: Option<u64>,
+}
+
 /// What a probe learned about a link, before any bytes are downloaded.
 #[derive(Clone, Debug)]
 pub struct ProbeInfo {
@@ -188,6 +198,8 @@ pub struct ProbeInfo {
     pub ranges: bool,
     pub suggested: Option<String>,
     pub is_video: bool,
+    /// The qualities a video page offers, best first; empty for a plain file.
+    pub formats: Vec<FormatOption>,
 }
 
 struct Probe {
@@ -210,6 +222,7 @@ pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
         ranges: info.ranges,
         suggested: info.suggested,
         is_video: info.is_video,
+        formats: Vec::new(),
     })
 }
 

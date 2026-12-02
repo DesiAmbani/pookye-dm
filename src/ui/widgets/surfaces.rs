@@ -33,7 +33,7 @@ pub(crate) fn divider(ui: &mut Ui) {
     ui.painter().rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 226, 238, 22),
+        Color32::from_rgba_unmultiplied(246, 236, 214, 20),
     );
 }
 
