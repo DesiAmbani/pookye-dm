@@ -48,7 +48,10 @@ with a queue, per-connection telemetry and a browser handoff.
   90 seconds on the Speed page.
 - **Whole-PC network speed** — the headline figures and that chart read the Windows
   adapter counters, showing every program's traffic with download and upload kept
-  apart, so an upload burst never reads as download speed.
+  apart, so an upload burst never reads as download speed. A real adapter is
+  preferred while it is moving bytes; when none is, the virtual adapters carry the
+  figure instead, so a VPN-only machine still reports, and a link Windows lists once
+  per NDIS filter layer is counted once.
 - **Quick add** — *New download* opens a paste card where it was clicked: Enter or
   *Start download* queues the link, and a video still asks for its quality.
 - **Per-download summary** — a finished or stopped download keeps its average speed,
@@ -320,6 +323,10 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
   carry its own streams while its route exists. There is no TUN adapter and no
   System-wide mode: traffic from other apps stays on the default route, and an
   adapter with no route to the server simply fails its share.
+- The whole-PC figures are read every half second, so a burst shorter than that can
+  average away. They sum the adapters that still have a route; a virtual adapter is
+  used only while no hardware adapter is moving traffic, which keeps a VPN tunnel's
+  traffic from being counted a second time on the adapter carrying it.
 - The automatic proxy mode that tests free proxies against a direct connection is not
   implemented; the proxy is used whenever it is switched on and valid.
 - Video pages need `yt-dlp` and `ffmpeg`: the launcher fetches both into `tools` next
