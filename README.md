@@ -129,6 +129,9 @@ cargo build --release
 ./target/release/pookye-dm
 ```
 
+It also builds on Linux, for running the tests with `cargo test`; Windows is the
+supported system.
+
 ### Opening it on Windows
 
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds

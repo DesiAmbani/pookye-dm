@@ -4,6 +4,13 @@ All notable changes to Pookye Download Manager are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A link with a stray `%` in its file name, such as `100%aé.zip`, no longer closes the
+  app. A `%` that is not followed by two hex digits is kept as it is.
+
 ## [0.1.0-alpha.2] — 2026-11-22
 
 Visual release: a frameless liquid-glass interface and a brand mark traced from the

@@ -89,6 +89,8 @@ impl AppWindow {
     }
 
     pub fn restore(&self, _at: Option<(i32, i32)>) {}
+
+    pub fn raise(&self) {}
 }
 
 #[cfg(windows)]

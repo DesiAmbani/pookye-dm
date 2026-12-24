@@ -18,6 +18,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "5"
 arboard = { version = "3", default-features = false }
 
+# Lets the tests run on Linux; the app itself is for Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

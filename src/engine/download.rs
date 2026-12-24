@@ -116,9 +116,11 @@ fn percent_decode(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(byte);
+        // Bytes, not a slice of the string: a letter like é after the % spans several.
+        if let [b'%', high, low, ..] = bytes[i..] {
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            if let (Some(high), Some(low)) = (digit(high), digit(low)) {
+                out.push((high * 16 + low) as u8);
                 i += 3;
                 continue;
             }
@@ -646,7 +648,7 @@ pub(crate) fn supervisor(
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_ranges, total_streams, PlannedRange};
+    use super::{name_from_url, plan_ranges, total_streams, PlannedRange};
     use crate::engine::MIN_SEGMENT;
 
     const MIB: u64 = 1024 * 1024;
@@ -748,5 +750,13 @@ mod tests {
         assert_eq!(unknown.len(), 1);
         assert!(unknown[0].unbounded);
         assert_eq!(unknown[0].network, 0);
+    }
+
+    #[test]
+    fn odd_percent_signs_are_kept_as_they_are() {
+        assert_eq!(name_from_url("http://h/100%aé.zip").as_deref(), Some("100%aé.zip"));
+        assert_eq!(name_from_url("http://h/50%").as_deref(), Some("50%"));
+        assert_eq!(name_from_url("http://h/a%+5b").as_deref(), Some("a%+5b"));
+        assert_eq!(name_from_url("http://h/caf%C3%A9%20menu.pdf").as_deref(), Some("café menu.pdf"));
     }
 }
