@@ -297,21 +297,51 @@ pub(crate) fn download_row(
     action
 }
 
-/// A job's ranges as one thin track each, spread evenly across the row: the
-/// strip under a running download's bar, and the same tracks in the expanded
-/// row under their heading. `gap` is the space between tracks.
+/// The width of each range's track and the gap between them, for a strip
+/// `available` wide. Gaps shrink so they never take more than a fifth of it,
+/// and a range too short to see still gets a pixel.
+///
+/// shortcut: a strip runs off the row past about one range per pixel, merge
+/// neighbouring ranges if a download ever holds that many.
+fn strip_widths(lengths: &[u64], available: f32, gap: f32) -> (Vec<f32>, f32) {
+    let count = lengths.len() as f32;
+    let gap = gap.min(available * 0.2 / (count - 1.0));
+    let mut room = (available - gap * (count - 1.0)) as f64;
+    let least = (room / count as f64).min(1.0);
+    let mut bytes: f64 = lengths.iter().map(|length| *length as f64).sum();
+
+    // Shortest first, so what the shortest are topped up with comes out of the
+    // longer ones, which keep their proportions.
+    let mut order: Vec<usize> = (0..lengths.len()).collect();
+    order.sort_by_key(|index| lengths[*index]);
+    let mut widths = vec![0.0; lengths.len()];
+    for index in order {
+        let length = lengths[index] as f64;
+        let width = (room * length / bytes.max(1.0)).max(least);
+        widths[index] = width as f32;
+        room -= width;
+        bytes -= length;
+    }
+    (widths, gap)
+}
+
+/// A job's ranges as one thin track each, every one at its own place and length
+/// in the file: the strip under a running download's bar, and the same tracks in
+/// the expanded row under their heading. `gap` is the most space between tracks.
 fn segment_strip(ui: &mut Ui, job_id: u64, segments: &[(u64, u64, u64, usize)], gap: f32) {
     ui.horizontal(|ui| {
+        let lengths: Vec<u64> = segments.iter().map(|(length, ..)| *length).collect();
+        let (widths, gap) = strip_widths(&lengths, ui.available_width(), gap);
         ui.spacing_mut().item_spacing.x = gap;
-        let width =
-            (ui.available_width() - gap * (segments.len() as f32 - 1.0)) / segments.len() as f32;
-        for (index, (length, done, ..)) in segments.iter().enumerate() {
+        for ((length, done, start, _), width) in segments.iter().zip(widths) {
             let part = if *length == 0 {
                 0.0
             } else {
                 *done as f32 / *length as f32
             };
-            segment(ui, egui::Id::new(("row-seg", job_id, index)), part, width);
+            // Keyed by its first byte: a range keeps its track when others are
+            // added before it.
+            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width);
         }
     });
 }
@@ -665,5 +695,36 @@ pub(crate) fn status_colour(status: Status) -> Color32 {
         Status::Queued | Status::Paused | Status::Cancelled => brand::MUTED,
         Status::Completed => Color32::from_rgb(0x8F, 0xC9, 0xA8),
         Status::Failed => Color32::from_rgb(0xE3, 0xA0, 0x8F),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(widths: &[f32], gap: f32) -> f32 {
+        widths.iter().sum::<f32>() + gap * (widths.len() as f32 - 1.0)
+    }
+
+    #[test]
+    fn tracks_are_as_wide_as_their_ranges_are_long() {
+        assert_eq!(strip_widths(&[100, 300], 404.0, 4.0), (vec![100.0, 300.0], 4.0));
+    }
+
+    #[test]
+    fn many_ranges_still_fit_the_strip() {
+        let (widths, gap) = strip_widths(&[1_000; 200], 400.0, 4.0);
+        assert_eq!(widths.len(), 200);
+        assert!(drawn(&widths, gap) <= 400.5);
+        assert!(widths.iter().all(|width| *width > 0.0));
+        assert!(gap < 4.0);
+    }
+
+    #[test]
+    fn a_tiny_range_stays_visible_without_pushing_the_rest_out() {
+        let (widths, gap) = strip_widths(&[3_000_000, 1, 1_000_000, 0], 407.0, 2.0);
+        assert_eq!((widths[1], widths[3]), (1.0, 1.0));
+        assert!((widths[0] / widths[2] - 3.0).abs() < 0.01);
+        assert!((drawn(&widths, gap) - 407.0).abs() < 0.5);
     }
 }

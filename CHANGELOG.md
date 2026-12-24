@@ -12,6 +12,11 @@ project uses [Semantic Versioning](https://semver.org/).
   connection open and reads only a trickle, so resuming carries on from the same byte.
   This lasts while the app is open and the site keeps the connection.
 
+### Changed
+
+- The strip under a download draws each piece at its true place and length in the file.
+  The Networks page counts and lists only the pieces still being fetched.
+
 ### Fixed
 
 - When a connection breaks on a site without resume support, the rest of the file is no

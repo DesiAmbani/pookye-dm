@@ -20,6 +20,15 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                     continue;
                 }
                 shown += 1;
+                // Ranges still being fetched. One of unknown size always reads
+                // as full, so it counts until the job completes.
+                let unknown = job.progress.total() == 0;
+                let open: Vec<_> = segments
+                    .iter()
+                    .filter(|(length, done, ..)| {
+                        job.status != Status::Completed && (done < length || unknown)
+                    })
+                    .collect();
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -29,11 +38,14 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             w::status_pill(ui, job.status);
-                            ui.label(
-                                RichText::new(format!("{} connections", segments.len()))
-                                    .size(10.5)
-                                    .color(brand::DIM),
-                            );
+                            if !open.is_empty() {
+                                let plural = if open.len() == 1 { "" } else { "s" };
+                                ui.label(
+                                    RichText::new(format!("{} connection{plural}", open.len()))
+                                        .size(10.5)
+                                        .color(brand::DIM),
+                                );
+                            }
                         });
                     });
 
@@ -96,14 +108,16 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                         });
                     }
 
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("STREAMS")
-                            .font(brand::medium(9.2))
-                            .color(brand::DIM),
-                    );
-                    ui.add_space(5.0);
-                    for (index, (length, done, start, network)) in segments.iter().enumerate() {
+                    if !open.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("STREAMS")
+                                .font(brand::medium(9.2))
+                                .color(brand::DIM),
+                        );
+                        ui.add_space(5.0);
+                    }
+                    for (index, (length, done, start, network)) in open.into_iter().enumerate() {
                         let part = if *length == 0 {
                             0.0
                         } else {
@@ -123,7 +137,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                             let bar_width = (ui.available_width() - 300.0).max(60.0);
                             w::segment(
                                 ui,
-                                egui::Id::new(("net", job.id, index)),
+                                egui::Id::new(("net", job.id, *start)),
                                 part,
                                 bar_width,
                             );

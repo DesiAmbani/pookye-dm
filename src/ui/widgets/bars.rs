@@ -146,7 +146,7 @@ const SMOOTH_STEPS: usize = 4;
 
 /// One range track: a thin, rounded bar that animates to its own share.
 pub(crate) fn segment(ui: &mut Ui, id: egui::Id, fraction: f32, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(3.0), 5.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(1.0), 5.0), Sense::hover());
     let value = ui
         .ctx()
         .animate_value_with_time(id, fraction.clamp(0.0, 1.0), 0.38);
@@ -156,7 +156,7 @@ pub(crate) fn segment(ui: &mut Ui, id: egui::Id, fraction: f32, width: f32) {
     if value > 0.002 {
         let fill = Rect::from_min_size(
             rect.min,
-            Vec2::new((rect.width() * value).max(3.0), rect.height()),
+            Vec2::new((rect.width() * value).max(1.0), rect.height()),
         );
         painter.rect_filled(fill, radius, brand::ACCENT);
     }
