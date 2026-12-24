@@ -1,0 +1,169 @@
+//! A small HTTP site for the engine's tests, with the faults real sites have.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// One request as the site sees it. `hit` counts from 0, the probe included.
+pub(crate) struct Ask {
+    pub peer: Ipv4Addr,
+    pub range: Option<(u64, Option<u64>)>,
+    pub hit: usize,
+}
+
+pub(crate) enum Reply {
+    /// The range that was asked for.
+    Part,
+    /// The whole file, whatever was asked for.
+    Whole,
+    /// Announces the whole file and closes the connection after this many bytes.
+    WholeCut(u64),
+    /// A whole file that is only this long, as if it had another version.
+    WholeOf(u64),
+    /// A partial answer that starts at this byte instead of the one asked for.
+    PartFrom(u64),
+    /// This HTTP status and no body.
+    Refuse(u16),
+}
+
+pub(crate) struct Site {
+    pub url: String,
+    pub hits: Arc<AtomicUsize>,
+    /// Body bytes handed to the network so far.
+    pub sent: Arc<AtomicU64>,
+}
+
+struct Shared<F> {
+    data: Vec<u8>,
+    rate: fn(Ipv4Addr) -> f64,
+    reply: F,
+    hits: Arc<AtomicUsize>,
+    sent: Arc<AtomicU64>,
+    /// When each peer address may be sent its next bytes.
+    next: Mutex<HashMap<Ipv4Addr, Instant>>,
+}
+
+/// Serves `data` on a free loopback port, one thread per connection, until the
+/// test process ends. `rate` is bytes per second for one peer address, shared by
+/// all its connections.
+pub(crate) fn site(
+    data: Vec<u8>,
+    rate: fn(Ipv4Addr) -> f64,
+    reply: impl Fn(&Ask) -> Reply + Send + Sync + 'static,
+) -> Site {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let url = format!("http://{}/file.bin", listener.local_addr().expect("an address"));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::new(AtomicU64::new(0));
+    let shared = Arc::new(Shared {
+        data,
+        rate,
+        reply,
+        hits: hits.clone(),
+        sent: sent.clone(),
+        next: Mutex::new(HashMap::new()),
+    });
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let shared = shared.clone();
+            // An error here is the client hanging up, which tests do on purpose.
+            thread::spawn(move || shared.serve(stream));
+        }
+    });
+    Site { url, hits, sent }
+}
+
+impl<F: Fn(&Ask) -> Reply> Shared<F> {
+    fn serve(&self, mut stream: TcpStream) -> io::Result<()> {
+        stream.set_nodelay(true)?;
+        let IpAddr::V4(peer) = stream.peer_addr()?.ip() else {
+            return Ok(());
+        };
+        let mut input = BufReader::new(stream.try_clone()?);
+        loop {
+            let mut range = None;
+            loop {
+                let mut line = String::new();
+                if input.read_line(&mut line)? == 0 {
+                    return Ok(());
+                }
+                let line = line.trim().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((from, to)) = line
+                    .strip_prefix("range: bytes=")
+                    .and_then(|range| range.split_once('-'))
+                {
+                    range = Some((from.parse().expect("a range start"), to.parse().ok()));
+                }
+            }
+            let ask = Ask {
+                peer,
+                range,
+                hit: self.hits.fetch_add(1, Ordering::SeqCst),
+            };
+            if !self.answer(&mut stream, &ask)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Sends one answer; false when the connection has to close after it.
+    fn answer(&self, stream: &mut TcpStream, ask: &Ask) -> io::Result<bool> {
+        let len = self.data.len() as u64;
+        let (first, last) = ask.range.unwrap_or((0, None));
+        let end = last.map_or(len, |last| (last + 1).min(len));
+        // The bytes announced are `from..to`; the ones really sent end at `stop`.
+        let (status, from, to, stop) = match (self.reply)(ask) {
+            Reply::Part if ask.range.is_some() => (206, first, end, end),
+            Reply::Part | Reply::Whole => (200, 0, len, len),
+            Reply::WholeCut(stop) => (200, 0, len, stop),
+            Reply::WholeOf(len) => (200, 0, len, len),
+            Reply::PartFrom(from) => (206, from, end, end),
+            Reply::Refuse(status) => (status, 0, 0, 0),
+        };
+        let mut head = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n",
+            to - from
+        );
+        if status == 206 {
+            head.push_str(&format!("Content-Range: bytes {from}-{}/{len}\r\n", to - 1));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+        for piece in self.data[from as usize..stop as usize].chunks(16 * 1024) {
+            self.wait_turn(ask.peer, piece.len());
+            stream.write_all(piece)?;
+            self.sent.fetch_add(piece.len() as u64, Ordering::SeqCst);
+        }
+        Ok(stop == to)
+    }
+
+    fn wait_turn(&self, peer: Ipv4Addr, bytes: usize) {
+        let now = Instant::now();
+        let turn = {
+            let mut next = self.next.lock().expect("the pace");
+            let slot = next.entry(peer).or_insert(now);
+            let turn = (*slot).max(now);
+            *slot = turn + Duration::from_secs_f64(bytes as f64 / (self.rate)(peer));
+            turn
+        };
+        thread::sleep(turn - now);
+    }
+}
+
+/// `len` bytes with no repeating 64 KiB block, so a misplaced block is caught.
+pub(crate) fn sample(len: usize) -> Vec<u8> {
+    let mut state = 1u64;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .collect()
+}

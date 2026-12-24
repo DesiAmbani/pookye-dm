@@ -12,6 +12,8 @@ pub mod adapters;
 mod download;
 mod manager;
 mod resume;
+#[cfg(test)]
+mod testsite;
 mod video;
 
 pub use adapters::Adapter;
@@ -43,6 +45,12 @@ pub const USER_AGENT_VALUE: &str = concat!(
 pub(crate) const CHUNK: usize = 64 * 1024;
 pub(crate) const MAX_RETRIES: u32 = 6;
 pub(crate) const MIN_SEGMENT: u64 = 256 * 1024;
+/// How long a failed request waits before the next one, times the failures so far.
+pub(crate) const RETRY_STEP: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 400 });
+/// How often a paused download reads one `CHUNK` from a site that cannot resume.
+/// Sites commonly hang up after 60 silent seconds, and a full receive buffer only
+/// reopens after several blocks.
+pub(crate) const HOLD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 3000 });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {

@@ -33,14 +33,20 @@ with a queue, per-connection telemetry and a browser handoff.
   (a virtual switch, a tunnel, a loopback address), and the choice is remembered
   in `networks_off` in the settings file.
 - **Pause and resume** — every stream keeps its own position, so resuming continues
-  from the last byte rather than starting the file again.
+  from the last byte rather than starting the file again. When a site can't continue
+  from the middle, pausing keeps its connection open and reads only a trickle, so
+  resuming carries on from the same byte. That lasts while the app is open and the
+  site keeps the connection; otherwise the download starts over.
 - **Carry on after a restart** — queued, running and paused downloads are written to
   `queue.json` beside the settings together with their byte map: the ranges each was
   split into and how much of each had landed. On the next launch every one is
   re-probed with a range request and picks up from the last confirmed byte, so a
   crash, a kill or a reboot costs seconds rather than the whole file.
 - **Automatic retry** — failed or stalled streams back off and retry, and a server
-  without `Range` support falls back to a single stream instead of failing.
+  without `Range` support falls back to a single stream instead of failing. If that
+  stream breaks, the file starts over from zero, and if it keeps breaking the
+  download fails with a reason. Bytes that don't belong where they were asked for are
+  never written.
 - **Link probing** — before a download starts, Pookye DM asks the server for the
   size, the suggested file name, media type and range support.
 - **Live telemetry** — per-download speed, percentage, bytes and a smoothed ETA, a
@@ -137,7 +143,8 @@ supported system.
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds
 the release binary (a minute or two) and downloads `yt-dlp` and `ffmpeg` into
 `target\release\tools`; after that the launcher opens
-`targetelease\pookye-dm.exe` straight away. No terminal needed.
+`target
+elease\pookye-dm.exe` straight away. No terminal needed.
 
 The binary is self-contained: the logo is embedded as `assets/mark.png`, the Inter
 faces as `assets/fonts/*.ttf`, and the window needs no decorations or external theme.
@@ -314,6 +321,9 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
 ## Limitations (alpha)
 
 - Pausing is honoured between 64 KiB reads, so it is not instantaneous mid-chunk.
+- On a site without resume support a paused download still takes about 64 KiB every
+  three seconds to keep its connection, and a small file can finish that way. If the
+  app closes or the site ends the connection, the download starts over from zero.
 - Interrupted downloads resume after a restart from the bytes already on disk. A
   resumed job starts again from zero when the server no longer offers ranges, when
   the file's size has changed, or when the partial file has gone from its folder;

@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{COOKIE, RANGE, REFERER, USER_AGENT};
 
 use super::{
-    now_secs, Limiter, Progress, RequestContext, ResumePlan, Segment, CHUNK, MAX_RETRIES,
-    MIN_SEGMENT, USER_AGENT_VALUE,
+    now_secs, Limiter, Progress, RequestContext, ResumePlan, Segment, CHUNK, HOLD_EVERY,
+    MAX_RETRIES, MIN_SEGMENT, RETRY_STEP, USER_AGENT_VALUE,
 };
 
 pub(crate) fn client(proxy: Option<&str>) -> Result<Client, String> {
@@ -258,12 +258,10 @@ fn probe_with(client: &Client, url: &str, context: &RequestContext) -> Result<Pr
 
     if status.is_success() {
         let length = header_text(&response, "content-length").and_then(|s| s.parse::<u64>().ok());
-        let accept_ranges = header_text(&response, "accept-ranges")
-            .map(|v| v.to_ascii_lowercase().contains("bytes"))
-            .unwrap_or(false);
         return Ok(Probe {
             total: length,
-            ranges: accept_ranges,
+            // It just ignored a range, whatever its Accept-Ranges header says.
+            ranges: false,
             suggested,
             is_video,
         });
@@ -289,6 +287,60 @@ pub(crate) fn set_error(progress: &Progress, message: String) {
     }
 }
 
+/// Where the bytes of an answer belong.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    /// At the byte that was asked for.
+    Here,
+    /// At the start of the file: the site cannot continue from the middle.
+    FromZero,
+    /// Nowhere in this file, so none of them may be written.
+    Wrong,
+}
+
+/// Checks an answer against the byte it was asked for. `total` is 0 when unknown.
+fn judge(status: u16, content_range: Option<&str>, pos: u64, total: u64, ranges: bool) -> Answer {
+    let right = match status {
+        206 => match content_range.and_then(parse_content_range) {
+            Some((start, size)) => {
+                start == pos && (total == 0 || size.map_or(true, |size| size == total))
+            }
+            None => pos == 0,
+        },
+        200 if pos > 0 && !ranges => return Answer::FromZero,
+        200 => pos == 0,
+        _ => false,
+    };
+    if right {
+        Answer::Here
+    } else {
+        Answer::Wrong
+    }
+}
+
+/// The first byte and the file size in `bytes 100-199/1000`; a size of `*` is unknown.
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    let (span, size) = rest.split_once('/')?;
+    let start = span.split_once('-')?.0.trim().parse().ok()?;
+    let size = match size.trim() {
+        "*" => None,
+        size => Some(size.parse().ok()?),
+    };
+    unit.eq_ignore_ascii_case("bytes").then_some((start, size))
+}
+
+/// Waits out one `HOLD_EVERY`, or less once the job is resumed or cancelled.
+fn hold(progress: &Progress) {
+    let until = Instant::now() + HOLD_EVERY;
+    while Instant::now() < until
+        && progress.pause.load(Ordering::Relaxed)
+        && !progress.cancel.load(Ordering::Relaxed)
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn worker(
     client: Client,
     url: String,
@@ -298,6 +350,8 @@ fn worker(
     progress: Arc<Progress>,
     limiter: Arc<Limiter>,
 ) {
+    let ranges = progress.ranges.load(Ordering::Relaxed);
+    let total = progress.total.load(Ordering::Relaxed);
     let mut failures = 0u32;
     loop {
         if progress.cancel.load(Ordering::Relaxed) {
@@ -321,19 +375,31 @@ fn worker(
             segment.end.to_string()
         };
         let range = format!("bytes={pos}-{last}");
-        let response = match get(&client, &url, &context).header(RANGE, range).send() {
-            Ok(r) if r.status().is_success() => r,
+        let (response, answer) = match get(&client, &url, &context).header(RANGE, range).send() {
             Ok(r) => {
-                failures += 1;
-                if failures > MAX_RETRIES {
-                    set_error(
-                        &progress,
-                        format!("the server kept answering HTTP {}", r.status().as_u16()),
-                    );
-                    return;
+                let status = r.status();
+                // A whole file of another size is not the file this job started.
+                let resized = total > 0
+                    && status.as_u16() == 200
+                    && r.content_length().is_some_and(|length| length != total);
+                let place = header_text(&r, "content-range");
+                let answer = judge(status.as_u16(), place.as_deref(), pos, total, ranges);
+                if resized || answer == Answer::Wrong {
+                    failures += 1;
+                    if failures > MAX_RETRIES {
+                        let reason = if status.is_success() {
+                            "The site stopped sending the right part of the file. Try again."
+                                .to_string()
+                        } else {
+                            format!("the server kept answering HTTP {}", status.as_u16())
+                        };
+                        set_error(&progress, reason);
+                        return;
+                    }
+                    thread::sleep(RETRY_STEP * failures.min(10));
+                    continue;
                 }
-                thread::sleep(Duration::from_millis(400 * failures.min(10) as u64));
-                continue;
+                (r, answer)
             }
             Err(e) => {
                 failures += 1;
@@ -341,10 +407,25 @@ fn worker(
                     set_error(&progress, format!("connection failed: {e}"));
                     return;
                 }
-                thread::sleep(Duration::from_millis(400 * failures.min(10) as u64));
+                thread::sleep(RETRY_STEP * failures.min(10));
                 continue;
             }
         };
+
+        if answer == Answer::FromZero {
+            failures += 1;
+            if failures > MAX_RETRIES {
+                set_error(
+                    &progress,
+                    "The site kept dropping the connection and can't continue from the middle. Try again."
+                        .to_string(),
+                );
+                return;
+            }
+            let lost = segment.done.swap(0, Ordering::Relaxed);
+            progress.bytes.fetch_sub(lost, Ordering::Relaxed);
+            pos = 0;
+        }
 
         let mut file = match OpenOptions::new().write(true).open(&path) {
             Ok(f) => f,
@@ -357,17 +438,39 @@ fn worker(
             set_error(&progress, format!("could not seek in the file: {e}"));
             return;
         }
+        if segment.unbounded {
+            // Starting over may bring fewer bytes than last time; drop the old tail.
+            if let Err(e) = file.set_len(pos) {
+                set_error(&progress, format!("could not write the file: {e}"));
+                return;
+            }
+        }
 
         let mut response = response;
         let mut buffer = vec![0u8; CHUNK];
         let mut progressed = false;
         let mut finished_stream = false;
+        let mut stall = None;
+        // Bytes read since the last wait of a held connection; full, so a pause waits first.
+        let mut since_hold = CHUNK;
 
         loop {
-            if progress.cancel.load(Ordering::Relaxed) || progress.pause.load(Ordering::Relaxed) {
+            if progress.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let remaining = segment.end.saturating_sub(pos).saturating_add(1);
+            if progress.pause.load(Ordering::Relaxed) {
+                if ranges {
+                    break;
+                }
+                // This site cannot continue from the middle, so keep the connection
+                // and take just enough for the site not to hang up.
+                if since_hold >= CHUNK {
+                    since_hold = 0;
+                    hold(&progress);
+                    continue;
+                }
+            }
+            let remaining = segment.end.saturating_add(1).saturating_sub(pos);
             let want = if segment.unbounded {
                 CHUNK
             } else {
@@ -391,14 +494,11 @@ fn worker(
                     segment.done.fetch_add(n as u64, Ordering::Relaxed);
                     progress.bytes.fetch_add(n as u64, Ordering::Relaxed);
                     progressed = true;
+                    since_hold = since_hold.saturating_add(n);
                     limiter.consume(n as u64, &progress.cancel);
                 }
                 Err(e) => {
-                    failures += 1;
-                    if failures > MAX_RETRIES {
-                        set_error(&progress, format!("transfer stalled: {e}"));
-                        return;
-                    }
+                    stall = Some(e);
                     break;
                 }
             }
@@ -413,14 +513,22 @@ fn worker(
         }
 
         if progressed {
-            failures = 0;
+            // Without ranges these bytes are lost with the connection, so they don't
+            // count as getting anywhere.
+            if ranges {
+                failures = 0;
+            }
         } else {
             failures += 1;
             if failures > MAX_RETRIES {
-                set_error(&progress, "the download kept failing without progress".to_string());
+                let reason = match stall {
+                    Some(e) => format!("transfer stalled: {e}"),
+                    None => "the download kept failing without progress".to_string(),
+                };
+                set_error(&progress, reason);
                 return;
             }
-            thread::sleep(Duration::from_millis(400 * failures.min(10) as u64));
+            thread::sleep(RETRY_STEP * failures.min(10));
         }
     }
 }
@@ -648,8 +756,18 @@ pub(crate) fn supervisor(
 
 #[cfg(test)]
 mod tests {
-    use super::{name_from_url, plan_ranges, total_streams, PlannedRange};
-    use crate::engine::MIN_SEGMENT;
+    use std::net::Ipv4Addr;
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    use super::{
+        client, judge, name_from_url, plan_ranges, supervisor, total_streams, Answer, PlannedRange,
+    };
+    use crate::engine::testsite::{sample, site, Reply, Site};
+    use crate::engine::{Limiter, Progress, RequestContext, MIN_SEGMENT};
 
     const MIB: u64 = 1024 * 1024;
 
@@ -758,5 +876,237 @@ mod tests {
         assert_eq!(name_from_url("http://h/50%").as_deref(), Some("50%"));
         assert_eq!(name_from_url("http://h/a%+5b").as_deref(), Some("a%+5b"));
         assert_eq!(name_from_url("http://h/caf%C3%A9%20menu.pdf").as_deref(), Some("café menu.pdf"));
+    }
+
+    /// One download into its own folder, which goes away with it.
+    struct Run {
+        progress: Arc<Progress>,
+        folder: PathBuf,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Run {
+        fn start(site: &Site, streams: usize, name: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("pookye-test-{}-{name}", std::process::id()));
+            let progress = Arc::new(Progress::new());
+            let thread = {
+                let (url, folder, progress) = (site.url.clone(), folder.clone(), progress.clone());
+                thread::spawn(move || {
+                    supervisor(
+                        client(None).expect("a client"),
+                        url,
+                        folder,
+                        None,
+                        streams,
+                        vec![None],
+                        None,
+                        RequestContext::default(),
+                        progress,
+                        Arc::new(Mutex::new(None)),
+                        Arc::new(Limiter::new()),
+                        None,
+                    )
+                })
+            };
+            Run {
+                progress,
+                folder,
+                thread: Some(thread),
+            }
+        }
+
+        /// Waits for `ready`; false when it takes longer than `limit`.
+        fn wait(&self, limit: Duration, ready: impl Fn(&Progress) -> bool) -> bool {
+            let started = Instant::now();
+            while !ready(&self.progress) {
+                if started.elapsed() > limit {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            true
+        }
+
+        fn finishes_within(&self, seconds: u64) -> bool {
+            self.wait(Duration::from_secs(seconds), |progress| {
+                progress.finished.load(Ordering::Relaxed)
+            })
+        }
+
+        fn error(&self) -> Option<String> {
+            let outcome = self.progress.outcome.lock().expect("the outcome").clone();
+            outcome.and_then(Result::err)
+        }
+
+        /// The download ended, says so, and holds exactly these bytes.
+        fn assert_holds(&self, data: &[u8]) {
+            assert_eq!(self.error(), None);
+            assert_eq!(self.progress.bytes(), self.progress.total());
+            let file = std::fs::read(self.folder.join("file.bin")).expect("the file");
+            // Not assert_eq: it would print megabytes.
+            assert!(file == data, "the file differs from its source");
+        }
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            self.progress.cancel.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    fn full_speed(_: Ipv4Addr) -> f64 {
+        f64::INFINITY
+    }
+
+    #[test]
+    fn judge_accepts_only_the_byte_it_asked_for() {
+        use Answer::{FromZero, Here, Wrong};
+        for (status, content_range, pos, total, ranges, expected) in [
+            // The right place, with the size known, unknown to the site, or to us.
+            (206, Some("bytes 100-199/1000"), 100, 1000, true, Here),
+            (206, Some("bytes 100-199/*"), 100, 1000, true, Here),
+            (206, Some("bytes 100-199/1000"), 100, 0, true, Here),
+            // Nothing readable says where the bytes start.
+            (206, None, 0, 1000, true, Here),
+            (206, Some("nonsense"), 0, 1000, true, Here),
+            (206, None, 100, 1000, true, Wrong),
+            (206, Some("nonsense"), 100, 1000, true, Wrong),
+            // Another place, or another file.
+            (206, Some("bytes 0-99/1000"), 100, 1000, true, Wrong),
+            (206, Some("bytes 100-199/2000"), 100, 1000, true, Wrong),
+            (200, None, 0, 1000, true, Here),
+            (200, None, 0, 1000, false, Here),
+            (200, None, 100, 1000, false, FromZero),
+            (200, None, 100, 1000, true, Wrong),
+            (204, None, 0, 1000, true, Wrong),
+            (503, None, 0, 1000, false, Wrong),
+        ] {
+            assert_eq!(
+                judge(status, content_range, pos, total, ranges),
+                expected,
+                "{status} {content_range:?} at {pos} of {total}, ranges {ranges}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dropped_connection_starts_over_instead_of_corrupting() {
+        let data = sample(200_000);
+        let site = site(data.clone(), full_speed, |ask| match ask.hit {
+            1 => Reply::WholeCut(100_000),
+            _ => Reply::Whole,
+        });
+        let run = Run::start(&site, 8, "drop");
+        assert!(run.finishes_within(5));
+        run.assert_holds(&data);
+    }
+
+    #[test]
+    fn a_site_that_always_drops_fails_with_a_reason() {
+        let site = site(sample(200_000), full_speed, |_| Reply::WholeCut(50_000));
+        let run = Run::start(&site, 8, "always-drops");
+        assert!(run.finishes_within(5));
+        assert!(run.error().is_some());
+    }
+
+    #[test]
+    fn a_range_header_that_is_ignored_means_one_stream() {
+        let data = sample(4 * MIB as usize);
+        let site = site(data.clone(), full_speed, |_| Reply::Whole);
+        let run = Run::start(&site, 8, "ignored");
+        assert!(run.finishes_within(5));
+        run.assert_holds(&data);
+    }
+
+    #[test]
+    fn bytes_from_the_wrong_place_are_never_written() {
+        let site = site(sample(4 * MIB as usize), full_speed, |ask| match ask.range {
+            Some((from, _)) if from > 0 => Reply::PartFrom(0),
+            _ => Reply::Part,
+        });
+        let run = Run::start(&site, 8, "wrong-place");
+        assert!(run.finishes_within(5));
+        assert_eq!(
+            run.error().as_deref(),
+            Some("The site stopped sending the right part of the file. Try again.")
+        );
+        // Only the range at the start of the file got its bytes.
+        assert_eq!(run.progress.bytes(), MIB / 2);
+    }
+
+    #[test]
+    fn a_whole_file_of_another_size_is_not_cut_to_fit() {
+        let site = site(sample(200_000), full_speed, |ask| match ask.hit {
+            0 => Reply::WholeOf(100_000),
+            _ => Reply::Whole,
+        });
+        let run = Run::start(&site, 1, "resized");
+        assert!(run.finishes_within(5));
+        assert!(run.error().is_some());
+        assert_eq!(run.progress.bytes(), 0);
+    }
+
+    #[test]
+    fn an_answer_longer_than_its_range_stops_at_the_end_of_it() {
+        let data = sample(4 * MIB as usize);
+        let site = site(data.clone(), full_speed, |ask| match ask.range {
+            Some((0, Some(last))) if last > 0 => Reply::Whole,
+            _ => Reply::Part,
+        });
+        let run = Run::start(&site, 8, "longer");
+        assert!(run.finishes_within(5));
+        run.assert_holds(&data);
+    }
+
+    #[test]
+    fn a_refused_request_is_tried_again() {
+        let data = sample(4 * MIB as usize);
+        let site = site(data.clone(), full_speed, |ask| match ask.hit {
+            1..=3 => Reply::Refuse(503),
+            _ => Reply::Part,
+        });
+        let run = Run::start(&site, 8, "refused");
+        assert!(run.finishes_within(5));
+        run.assert_holds(&data);
+    }
+
+    /// A download from a site that cannot resume, paused 2 MiB in.
+    fn paused_run(data: Vec<u8>, name: &str) -> (Site, Run) {
+        let site = site(data, |_| 8.0 * MIB as f64, |_| Reply::Whole);
+        let run = Run::start(&site, 1, name);
+        assert!(run.wait(Duration::from_secs(5), |progress| progress.bytes() >= 2 * MIB));
+        run.progress.pause.store(true, Ordering::Relaxed);
+        (site, run)
+    }
+
+    // Takes about 7 seconds: the site is slow so the pause lands midway.
+    #[test]
+    fn pausing_holds_the_connection_and_resumes_on_it() {
+        let data = sample(24 * MIB as usize);
+        let (site, run) = paused_run(data.clone(), "pause");
+        thread::sleep(Duration::from_secs(1));
+        let sent = site.sent.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_secs(2));
+        assert!(site.sent.load(Ordering::SeqCst) > sent, "the site was left waiting");
+        assert!(run.progress.bytes() < run.progress.total());
+
+        run.progress.pause.store(false, Ordering::Relaxed);
+        assert!(run.finishes_within(8));
+        run.assert_holds(&data);
+        assert_eq!(site.hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stopping_a_held_download_ends_at_once() {
+        let (_site, run) = paused_run(sample(24 * MIB as usize), "stop");
+        thread::sleep(Duration::from_millis(500));
+        assert!(!run.progress.finished.load(Ordering::Relaxed));
+        run.progress.cancel.store(true, Ordering::Relaxed);
+        assert!(run.finishes_within(1));
     }
 }

@@ -6,8 +6,23 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Pause on every site**: when a site can't continue from the middle, pausing keeps its
+  connection open and reads only a trickle, so resuming carries on from the same byte.
+  This lasts while the app is open and the site keeps the connection.
+
 ### Fixed
 
+- A dropped connection on a site without resume support no longer leaves a damaged file
+  marked complete. The download starts over from zero, and fails with a reason if the
+  connection keeps breaking.
+- Every answer is checked against the byte it was asked for before anything is written,
+  so a site that sends the wrong part, or a file of another size, can't damage a
+  download.
+- A site that says it supports ranges but ignores them is downloaded over one stream.
+- A stream no longer reads past the end of its own range when a site sends more than it
+  was asked for.
 - A link with a stray `%` in its file name, such as `100%aé.zip`, no longer closes the
   app. A `%` that is not followed by two hex digits is kept as it is.
 
