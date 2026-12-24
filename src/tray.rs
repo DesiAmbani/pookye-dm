@@ -22,8 +22,8 @@ pub enum TrayEvent {
     Quit,
 }
 
-/// Asks the app to bring its window back, from anywhere: the tray icon, or a
-/// notification card that was clicked.
+/// Asks the app to bring its window back, from anywhere: the tray icon, a
+/// notification card that was clicked, or a second copy that was opened.
 pub fn request_show() {
     SHOW.store(true, Ordering::Relaxed);
 }
@@ -91,6 +91,8 @@ impl AppWindow {
     pub fn restore(&self, _at: Option<(i32, i32)>) {}
 
     pub fn raise(&self) {}
+
+    pub fn come_forward(&self) {}
 }
 
 #[cfg(windows)]
@@ -158,6 +160,7 @@ mod win {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
 
 
     #[repr(C)]
@@ -269,6 +272,7 @@ mod win {
         fn GetSystemMetrics(index: i32) -> i32;
         fn FindWindowW(class: *const u16, name: *const u16) -> Handle;
         fn IsWindow(hwnd: Handle) -> i32;
+        fn IsIconic(hwnd: Handle) -> i32;
         fn GetWindowRect(hwnd: Handle, rect: *mut WindowRect) -> i32;
         fn GetWindowLongW(hwnd: Handle, index: i32) -> i32;
         fn SetWindowLongW(hwnd: Handle, index: i32, value: i32) -> i32;
@@ -407,6 +411,16 @@ mod win {
             }
         }
 
+        /// Un-minimises the window and raises it, without moving it.
+        pub fn come_forward(&self) {
+            unsafe {
+                if IsIconic(self.hwnd) != 0 {
+                    ShowWindow(self.hwnd, SW_RESTORE);
+                }
+            }
+            self.raise();
+        }
+
         /// Moves the window off-screen, drops its taskbar button and returns
         /// where it was, so it can be put back exactly there.
         pub fn park(&self) -> Option<(i32, i32)> {
@@ -451,8 +465,9 @@ mod win {
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 ShowWindow(self.hwnd, SW_SHOW);
-                self.raise();
             }
+            // It may have been closed to the tray while minimised.
+            self.come_forward();
         }
     }
 

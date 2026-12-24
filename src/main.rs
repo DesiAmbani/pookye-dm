@@ -10,6 +10,7 @@ mod app;
 mod engine;
 mod netstat;
 mod notify;
+mod single;
 mod store;
 mod taskbar;
 mod tray;
@@ -21,10 +22,20 @@ pub(crate) use app::{App, Filter, Page};
 pub(crate) use ui::{brand, dialog, pages, widgets};
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // The first copy may be closing, or not listening yet, so this tries for a while.
+    let started = Instant::now();
+    while !single::claim() {
+        if single::ask_to_show() || started.elapsed() >= Duration::from_secs(3) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     let settings = store::load();
     let bridge = Arc::new(api::Bridge::new());
     api::spawn(bridge.clone(), engine::VERSION.to_string());

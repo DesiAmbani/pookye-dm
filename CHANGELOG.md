@@ -12,6 +12,8 @@ project uses [Semantic Versioning](https://semver.org/).
   connection open and reads only a trickle, about 128 KB a second, so resuming carries
   on from the same byte. This lasts while the app is open and the site keeps the
   connection.
+- **One copy at a time**: opening the app again brings the running window to the front,
+  also when it is minimised or closed to the tray.
 
 ### Changed
 
@@ -41,6 +43,15 @@ project uses [Semantic Versioning](https://semver.org/).
   was asked for.
 - A link with a stray `%` in its file name, such as `100%aé.zip`, no longer closes the
   app. A `%` that is not followed by two hex digits is kept as it is.
+- Clicking the tray icon while the window is open no longer moves the window to the
+  top left corner.
+
+### Security
+
+- Web pages can no longer read the download list or add downloads through the local API.
+  Only browser extensions and programs on this PC are answered.
+- A web page can no longer close the app by sending the local API a request that declares
+  a huge body.
 
 ## [0.1.0-alpha.2] — 2026-11-22
 
