@@ -13,6 +13,8 @@ pub(crate) struct Ask {
     pub peer: Ipv4Addr,
     pub range: Option<(u64, Option<u64>)>,
     pub hit: usize,
+    /// How many other requests are being answered right now.
+    pub serving: usize,
 }
 
 pub(crate) enum Reply {
@@ -47,6 +49,7 @@ struct Shared<F> {
     reply: F,
     hits: Arc<AtomicUsize>,
     sent: Arc<AtomicU64>,
+    serving: AtomicUsize,
     /// When each peer address may be sent its next bytes.
     next: Mutex<HashMap<Ipv4Addr, Instant>>,
 }
@@ -69,6 +72,7 @@ pub(crate) fn site(
         reply,
         hits: hits.clone(),
         sent: sent.clone(),
+        serving: AtomicUsize::new(0),
         next: Mutex::new(HashMap::new()),
     });
     thread::spawn(move || {
@@ -110,8 +114,11 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
                 peer,
                 range,
                 hit: self.hits.fetch_add(1, Ordering::SeqCst),
+                serving: self.serving.fetch_add(1, Ordering::SeqCst),
             };
-            if !self.answer(&mut stream, &ask)? {
+            let kept = self.answer(&mut stream, &ask);
+            self.serving.fetch_sub(1, Ordering::SeqCst);
+            if !kept? {
                 return Ok(());
             }
         }

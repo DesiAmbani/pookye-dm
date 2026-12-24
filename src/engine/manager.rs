@@ -531,7 +531,8 @@ impl Manager {
             {
                 job.status = match job.progress.outcome.lock().ok().and_then(|o| o.clone()) {
                     None => {
-                        if total == 0 || bytes >= total {
+                        // Read again: the last bytes may have landed since `bytes` was.
+                        if total == 0 || job.progress.bytes() >= total {
                             Status::Completed
                         } else {
                             Status::Failed
@@ -795,15 +796,7 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
     if let Ok(mut slot) = progress.segments.lock() {
         *slot = segments
             .iter()
-            .map(|plan| {
-                Arc::new(Segment {
-                    start: plan.start,
-                    end: plan.end,
-                    done: std::sync::atomic::AtomicU64::new(plan.done),
-                    unbounded: plan.unbounded,
-                    network: plan.network,
-                })
-            })
+            .map(|plan| Arc::new(Segment::from_plan(plan)))
             .collect();
     }
 
@@ -940,7 +933,7 @@ impl Job {
         let mut bytes = vec![0u64; lanes];
         if let Ok(segments) = self.progress.segments.lock() {
             for segment in segments.iter() {
-                let lane = segment.network.min(lanes - 1);
+                let lane = segment.network.load(Ordering::Relaxed).min(lanes - 1);
                 bytes[lane] += segment.done.load(Ordering::Relaxed);
             }
         }

@@ -9,11 +9,19 @@ project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
-  connection open and reads only a trickle, so resuming carries on from the same byte.
-  This lasts while the app is open and the site keeps the connection.
+  connection open and reads only a trickle, about 128 KB a second, so resuming carries
+  on from the same byte. This lasts while the app is open and the site keeps the
+  connection.
 
 ### Changed
 
+- Streams share the work. One that runs out takes over part of the slowest remaining
+  range, sized by the speed of both, so a slow network no longer holds up a fast one.
+- A stream that fails gives its range back for the others to finish. The download fails
+  only when every stream has given up, so a dead network, or a site that allows only a
+  few connections, no longer ends it.
+- A range whose site stays silent for a few seconds goes to another stream, and a
+  silent connection to a site with resume support is dropped after 30 seconds, not 120.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
 
@@ -27,7 +35,7 @@ project uses [Semantic Versioning](https://semver.org/).
   When the size is known, a whole file that doesn't announce that same size is refused
   too, so an error page can't end up inside a download.
 - Stopping a download while it waits for the site no longer lets it change a newer file
-  of the same name.
+  of the same name. The same goes for one restored after a restart.
 - A site that says it supports ranges but ignores them is downloaded over one stream.
 - A stream no longer reads past the end of its own range when a site sends more than it
   was asked for.
