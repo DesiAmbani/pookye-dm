@@ -34,6 +34,11 @@ project uses [Semantic Versioning](https://semver.org/).
 - A link with a stray `%` in its file name, such as `100%aé.zip`, no longer closes the
   app. A `%` that is not followed by two hex digits is kept as it is.
 
+### Security
+
+- Web pages can no longer read the download list or add downloads through the local API.
+  Only browser extensions and programs on this PC are answered.
+
 ## [0.1.0-alpha.2] — 2026-11-22
 
 Visual release: a frameless liquid-glass interface and a brand mark traced from the

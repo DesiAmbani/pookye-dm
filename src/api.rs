@@ -1,6 +1,9 @@
 //! Loopback HTTP API so browsers and scripts can hand downloads to Pookye DM.
 //!
-//! Endpoints (all JSON, CORS enabled for browser extensions):
+//! Browser extensions and programs on this PC may use it; web pages are refused
+//! before any endpoint is reached, so they can neither read the list nor add to it.
+//!
+//! Endpoints (all JSON):
 //!   GET  /ping     -> { app, api, version, name }
 //!   GET  /jobs     -> { app, api, version, averageSpeedBps, active, queued, jobs: [...] }
 //!   POST /add      <- { url, fileName?, browser? } -> { ok, token, fileName, queued }
@@ -181,11 +184,36 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
+fn from_extension(origin: &str) -> bool {
+    origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://")
+}
+
+/// Whether a request may be answered at all. Browsers name the page that sends a
+/// request in `Origin`; local scripts send none. `Host` must be this PC, or a site
+/// could point its own name at 127.0.0.1 and pass as local.
+fn allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+    let local = host.map_or(true, |host| {
+        let name = host.split(':').next().unwrap_or("");
+        name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+    });
+    local && origin.map_or(true, from_extension)
+}
+
 fn respond(request: Request, code: u16, body: String) {
     let mut response = Response::from_string(body).with_status_code(StatusCode(code));
+    let extension = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Origin") && from_extension(h.value.as_str()));
+    if let Some(origin) = extension {
+        let origin = origin.value.as_str();
+        if let Ok(echo) = Header::from_bytes("Access-Control-Allow-Origin", origin) {
+            response.add_header(echo);
+            response.add_header(header("Vary", "Origin"));
+        }
+    }
     for h in [
         header("Content-Type", "application/json; charset=utf-8"),
-        header("Access-Control-Allow-Origin", "*"),
         header(
             "Access-Control-Allow-Headers",
             "content-type, x-pookye-client, x-quantumdm-client",
@@ -254,11 +282,27 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
                 .trim_end_matches('/')
                 .to_string();
 
+            // Each header is checked on its own, so a repeated one can't hide another.
+            let permitted = request.headers().iter().all(|h| {
+                let value = Some(h.value.as_str());
+                (!h.field.equiv("Origin") || allowed(value, None))
+                    && (!h.field.equiv("Host") || allowed(None, value))
+            });
+            if !permitted {
+                respond(
+                    request,
+                    403,
+                    serde_json::json!({
+                        "ok": false,
+                        "reason": "Only Pookye's browser extension and programs on this PC can use this."
+                    })
+                    .to_string(),
+                );
+                continue;
+            }
+
             if method == Method::Options {
-                let _ = request.respond(Response::empty(StatusCode(204)).with_header(header(
-                    "Access-Control-Allow-Origin",
-                    "*",
-                )));
+                respond(request, 204, String::new());
                 continue;
             }
 
@@ -391,4 +435,118 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::TcpStream;
+    use std::sync::{MutexGuard, OnceLock};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The one server all tests share, one test at a time: its ports are fixed.
+    /// Requests go to the port it got, as another copy may hold the first ones.
+    fn server() -> (MutexGuard<'static, ()>, &'static Bridge, u16) {
+        static TURN: Mutex<()> = Mutex::new(());
+        static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
+        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bridge = BRIDGE.get_or_init(|| {
+            let bridge = Arc::new(Bridge::new());
+            spawn(bridge.clone(), "test".to_string());
+            bridge
+        });
+        for _ in 0..200 {
+            if let Some(port) = bridge.port() {
+                bridge.drain();
+                return (turn, bridge, port);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("other programs hold all of the ports {PORTS:?}");
+    }
+
+    /// Sends one request as written and returns the head and body of the answer.
+    fn ask(port: u16, line: &str, headers: &[&str], body: &str) -> (String, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        for header in headers {
+            request += &format!("{header}\r\n");
+        }
+        request += &format!(
+            "Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head.to_ascii_lowercase(), body.to_string())
+    }
+
+    const LINK: &str = r#"{ "url": "https://example.com/file.bin" }"#;
+
+    #[test]
+    fn only_extensions_and_local_scripts_may_ask() {
+        let here = Some("127.0.0.1:19330");
+        assert!(allowed(None, here));
+        assert!(allowed(None, Some("localhost:19330")));
+        assert!(allowed(None, None));
+        assert!(allowed(Some("chrome-extension://abcdefghijklmnop"), here));
+        assert!(allowed(Some("moz-extension://1b2c"), here));
+        assert!(!allowed(Some("https://example.com"), here));
+        assert!(!allowed(Some("http://127.0.0.1:19330"), here));
+        assert!(!allowed(Some("null"), here));
+        assert!(!allowed(None, Some("rebind.example.com:19330")));
+        assert!(!allowed(None, Some("127.0.0.1.example.com")));
+    }
+
+    #[test]
+    fn a_web_page_can_neither_read_nor_add() {
+        let (_turn, bridge, port) = server();
+        let site = "Origin: https://example.com";
+        let extension = "Origin: chrome-extension://abc";
+        let allows = "access-control-allow-origin";
+
+        let (head, body) = ask(port, "GET /jobs", &[site], "");
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        assert!(!head.contains(allows), "{head}");
+        assert!(!body.contains("jobs"), "{body}");
+
+        let (head, _) = ask(port, "POST /add", &[site, "Content-Type: text/plain"], LINK);
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        let (head, _) = ask(port, "POST /add", &[extension, site], LINK);
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        let (head, _) = ask(port, "POST /add", &["Host: rebind.example.com"], LINK);
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        assert!(bridge.drain().is_empty());
+
+        let (head, _) = ask(port, "POST /add", &[extension], LINK);
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert!(head.contains(&format!("{allows}: chrome-extension://abc")), "{head}");
+        assert!(head.contains("vary: origin"), "{head}");
+        let (head, _) = ask(port, "POST /add", &[], LINK);
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert!(!head.contains(allows), "{head}");
+        assert_eq!(bridge.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_preflight_is_answered_for_extensions_only() {
+        let (_turn, _, port) = server();
+        let (head, _) = ask(port, "OPTIONS /add", &["Origin: chrome-extension://abc"], "");
+        assert!(head.starts_with("http/1.1 204 "), "{head}");
+        for expected in [
+            "access-control-allow-origin: chrome-extension://abc",
+            "access-control-allow-headers: content-type",
+            "access-control-allow-methods: get, post, options",
+        ] {
+            assert!(head.contains(expected), "{head}");
+        }
+        let (head, _) = ask(port, "OPTIONS /add", &["Origin: https://example.com"], "");
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        assert!(!head.contains("access-control-allow-origin"), "{head}");
+    }
 }

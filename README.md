@@ -190,7 +190,9 @@ if that port is taken.
 
 ## Local API
 
-Loopback only, JSON, CORS open for extension clients:
+Loopback only, JSON, for browser extensions and programs on this PC. A request that
+comes from a web page, or that names a host other than `127.0.0.1` or `localhost`, is
+refused with `403`:
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
