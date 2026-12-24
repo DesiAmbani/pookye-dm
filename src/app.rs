@@ -318,16 +318,19 @@ impl App {
         self.hidden = true;
     }
 
-    /// Answers the tray icon: show the window again, or leave for good.
+    /// Answers the tray icon, a clicked notification or a second copy: show the
+    /// window again, or leave for good.
     fn handle_tray(&mut self, ctx: &egui::Context) {
         match crate::tray::poll() {
             Some(crate::tray::TrayEvent::Show) => {
-                self.hidden = false;
+                let was_hidden = std::mem::take(&mut self.hidden);
                 if self.window.is_none() {
                     self.window = crate::tray::AppWindow::find();
                 }
                 match self.window.as_ref() {
-                    Some(window) => window.restore(self.parked_at.take()),
+                    Some(window) if was_hidden => window.restore(self.parked_at.take()),
+                    // Still on the desktop: raised where it is, not moved.
+                    Some(window) => window.come_forward(),
                     None => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

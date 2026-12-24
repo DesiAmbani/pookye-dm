@@ -11,6 +11,8 @@ project uses [Semantic Versioning](https://semver.org/).
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
   connection open and reads only a trickle, so resuming carries on from the same byte.
   This lasts while the app is open and the site keeps the connection.
+- **One copy at a time**: opening the app again brings the running window to the front,
+  also when it is minimised or closed to the tray.
 
 ### Changed
 
@@ -33,6 +35,8 @@ project uses [Semantic Versioning](https://semver.org/).
   was asked for.
 - A link with a stray `%` in its file name, such as `100%aé.zip`, no longer closes the
   app. A `%` that is not followed by two hex digits is kept as it is.
+- Clicking the tray icon while the window is open no longer moves the window to the
+  top left corner.
 
 ### Security
 

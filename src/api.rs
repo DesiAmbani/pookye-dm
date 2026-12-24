@@ -8,6 +8,7 @@
 //!   GET  /jobs     -> { app, api, version, averageSpeedBps, active, queued, jobs: [...] }
 //!   POST /add      <- { url, fileName?, browser? } -> { ok, token, fileName, queued }
 //!   POST /confirm  <- { token }                    -> { ok, queued }
+//!   POST /show     -> { ok }, and the window comes forward
 //!
 //! A hand-off that carries `browser` (cookies, referer, userAgent, name) is held
 //! until the extension confirms its token, so the page can finish any last
@@ -427,6 +428,10 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
                         ),
                     }
                 }
+                (Method::Post, "/show") => {
+                    crate::tray::request_show();
+                    respond(request, 200, serde_json::json!({ "ok": true }).to_string());
+                }
                 _ => respond(
                     request,
                     404,
@@ -548,5 +553,17 @@ mod tests {
         let (head, _) = ask(port, "OPTIONS /add", &["Origin: https://example.com"], "");
         assert!(head.starts_with("http/1.1 403 "), "{head}");
         assert!(!head.contains("access-control-allow-origin"), "{head}");
+    }
+
+    #[test]
+    fn another_copy_can_ask_the_window_forward() {
+        let (_turn, _, port) = server();
+        crate::tray::poll();
+        assert!(crate::single::ask(&[port]));
+        assert_eq!(crate::tray::poll(), Some(crate::tray::TrayEvent::Show));
+
+        let (head, _) = ask(port, "POST /show", &["Origin: https://example.com"], "");
+        assert!(head.starts_with("http/1.1 403 "), "{head}");
+        assert_eq!(crate::tray::poll(), None);
     }
 }

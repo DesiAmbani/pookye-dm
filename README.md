@@ -158,6 +158,9 @@ faces as `assets/fonts/*.ttf`, and the window needs no decorations or external t
    network and each connection carries.
 4. Pause, resume, retry or reveal the file from the row.
 
+One copy runs at a time: opening Pookye DM again brings the running window to the
+front, also when it is closed to the tray.
+
 **Shortcuts:** `Ctrl+N` opens the New download dialog, `Esc` clears the selection
 or closes the dialog, `Enter` in the paste bar starts the download.
 
@@ -199,6 +202,7 @@ refused with `403`:
 | `GET` | `/ping` | — | `{ "app": "pookye", "api": 1, "version": "0.1.0-alpha.2", "name": "Pookye Download Manager" }` |
 | `POST` | `/add` | `{ "url": "...", "fileName": "optional.bin" }` | `{ "ok": true, "queued": true }` |
 | `GET` | `/jobs` | — | `{ "app": "pookye", "api": 1, "averageSpeedBps": 0, "active": 0, "queued": 0, "jobs": [ ... ] }` |
+| `POST` | `/show` | — | `{ "ok": true }`, and the window comes to the front |
 
 Each job carries `id`, `url`, `fileName`, `category`, `status`, `totalBytes`,
 `bytesDownloaded`, `speedBps`, `perNetwork`, `networks`, `connections`, `folder`
@@ -276,7 +280,8 @@ src/notify.rs               the card shown above the tray when a job ends
 src/taskbar.rs              the batch's progress on the taskbar button
 src/winmsg.rs               the one Win32 message-pump declaration both share
 src/engine/manager.rs       jobs, queue and the manager
-src/api.rs                  loopback JSON API (ping / add / confirm / jobs)
+src/api.rs                  loopback JSON API (ping / add / confirm / jobs / show)
+src/single.rs               one copy at a time: a second one brings the first forward
 src/store.rs                settings and history persistence
 src/actions.rs              row and batch actions applied after drawing
 
