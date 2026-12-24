@@ -42,6 +42,8 @@ project uses [Semantic Versioning](https://semver.org/).
 
 - Web pages can no longer read the download list or add downloads through the local API.
   Only browser extensions and programs on this PC are answered.
+- A web page can no longer close the app by sending the local API a request that declares
+  a huge body.
 
 ## [0.1.0-alpha.2] — 2026-11-22
 

@@ -28,6 +28,9 @@ use crate::engine::{self, RequestContext};
 
 pub const PORTS: [u16; 3] = [19330, 19331, 19332];
 
+/// The largest request body that is read.
+const MAX_BODY: usize = 256 * 1024;
+
 /// The browser's side of a hand-off.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -273,6 +276,14 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
 
         for mut request in server.incoming_requests() {
             bridge.requests.fetch_add(1, Ordering::Relaxed);
+            // Dropping a request makes tiny_http 0.12 allocate whatever is left of the
+            // length the client declared, and a failed allocation closes the app.
+            // shortcut: an oversized request gets no answer and keeps its socket and
+            // thread until the app exits, drop this when tiny_http is fixed.
+            if request.body_length().map_or(false, |length| length > MAX_BODY) {
+                std::mem::forget(request);
+                continue;
+            }
             let method = request.method().clone();
             let url = request.url().to_string();
             let query = url.split_once('?').map(|(_, q)| q).unwrap_or("").to_string();
@@ -329,7 +340,7 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
                 }
                 (Method::Post, "/add") => {
                     let mut body = String::new();
-                    let _ = request.as_reader().take(256 * 1024).read_to_string(&mut body);
+                    let _ = request.as_reader().take(MAX_BODY as u64).read_to_string(&mut body);
                     match serde_json::from_str::<AddRequest>(&body) {
                         Ok(mut add) => {
                             add.url = add.url.trim().to_string();
@@ -553,6 +564,30 @@ mod tests {
         let (head, _) = ask(port, "OPTIONS /add", &["Origin: https://example.com"], "");
         assert!(head.starts_with("http/1.1 403 "), "{head}");
         assert!(!head.contains("access-control-allow-origin"), "{head}");
+    }
+
+    #[test]
+    fn a_huge_declared_body_does_not_close_the_app() {
+        let (_turn, bridge, port) = server();
+        for request in [
+            "POST /show HTTP/1.1\r\nOrigin: https://example.com",
+            "POST /add HTTP/1.1",
+        ] {
+            let before = bridge.requests.load(Ordering::Relaxed);
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let request = format!("{request}\r\nContent-Length: 100000000000000\r\n\r\n");
+            stream.write_all(request.as_bytes()).unwrap();
+            // Requests are taken one by one, so the ping is answered after this one.
+            for _ in 0..200 {
+                if bridge.requests.load(Ordering::Relaxed) > before {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(bridge.requests.load(Ordering::Relaxed) > before);
+            let (head, _) = ask(port, "GET /ping", &[], "");
+            assert!(head.starts_with("http/1.1 200 "), "{head}");
+        }
     }
 
     #[test]
