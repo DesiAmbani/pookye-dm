@@ -378,10 +378,10 @@ fn worker(
         let (response, answer) = match get(&client, &url, &context).header(RANGE, range).send() {
             Ok(r) => {
                 let status = r.status();
-                // A whole file of another size is not the file this job started.
-                let resized = total > 0
-                    && status.as_u16() == 200
-                    && r.content_length().is_some_and(|length| length != total);
+                // A whole file has to announce the size this job started with: anything
+                // else is another file, or a page such as "too many requests".
+                let resized =
+                    total > 0 && status.as_u16() == 200 && r.content_length() != Some(total);
                 let place = header_text(&r, "content-range");
                 let answer = judge(status.as_u16(), place.as_deref(), pos, total, ranges);
                 if resized || answer == Answer::Wrong {
@@ -411,6 +411,11 @@ fn worker(
                 continue;
             }
         };
+
+        // The wait may have been long, and a stopped job's file name may be in use again.
+        if progress.cancel.load(Ordering::Relaxed) {
+            return;
+        }
 
         if answer == Answer::FromZero {
             failures += 1;
@@ -758,7 +763,7 @@ pub(crate) fn supervisor(
 mod tests {
     use std::net::Ipv4Addr;
     use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
@@ -939,13 +944,16 @@ mod tests {
             outcome.and_then(Result::err)
         }
 
+        fn file(&self) -> Vec<u8> {
+            std::fs::read(self.folder.join("file.bin")).expect("the file")
+        }
+
         /// The download ended, says so, and holds exactly these bytes.
         fn assert_holds(&self, data: &[u8]) {
             assert_eq!(self.error(), None);
             assert_eq!(self.progress.bytes(), self.progress.total());
-            let file = std::fs::read(self.folder.join("file.bin")).expect("the file");
             // Not assert_eq: it would print megabytes.
-            assert!(file == data, "the file differs from its source");
+            assert!(self.file() == data, "the file differs from its source");
         }
     }
 
@@ -1049,6 +1057,59 @@ mod tests {
         assert!(run.finishes_within(5));
         assert!(run.error().is_some());
         assert_eq!(run.progress.bytes(), 0);
+    }
+
+    #[test]
+    fn a_page_without_a_length_is_not_taken_for_the_file() {
+        let data = sample(4 * MIB as usize);
+        let busy = AtomicBool::new(true);
+        let site = site(data.clone(), full_speed, move |ask| match ask.range {
+            // The first stream gets a short page once, as from a site that is too busy.
+            Some((0, Some(last))) if last > 0 && busy.swap(false, Ordering::SeqCst) => {
+                Reply::Chunked(vec![b'!'; 5000])
+            }
+            _ => Reply::Part,
+        });
+        let run = Run::start(&site, 8, "page");
+        assert!(run.finishes_within(5));
+        run.assert_holds(&data);
+        // The probe, eight streams and one more try: the page was refused, not kept.
+        assert_eq!(site.hits.load(Ordering::SeqCst), 10);
+    }
+
+    #[test]
+    fn starting_over_with_fewer_bytes_leaves_no_old_tail() {
+        let data = sample(200_000);
+        let shorter = data[..100_000].to_vec();
+        let site = site(data.clone(), full_speed, move |ask| match ask.hit {
+            1 => Reply::ChunkedCut(150_000),
+            _ => Reply::Chunked(shorter.clone()),
+        });
+        let run = Run::start(&site, 1, "tail");
+        assert!(run.finishes_within(5));
+        assert_eq!(run.error(), None);
+        assert_eq!(site.hits.load(Ordering::SeqCst), 3);
+        assert_eq!(run.progress.bytes(), 100_000);
+        assert!(run.file() == data[..100_000], "the file differs from its source");
+    }
+
+    #[test]
+    fn a_stopped_download_leaves_a_new_file_of_that_name_alone() {
+        let answer = Arc::new(AtomicBool::new(false));
+        let gate = answer.clone();
+        let site = site(sample(200_000), full_speed, move |ask| {
+            while ask.hit == 1 && !gate.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Reply::Chunked(vec![b'!'; 200_000])
+        });
+        let run = Run::start(&site, 1, "stopped");
+        assert!(run.wait(Duration::from_secs(5), |_| site.hits.load(Ordering::SeqCst) == 2));
+        run.progress.cancel.store(true, Ordering::Relaxed);
+        std::fs::write(run.folder.join("file.bin"), "another download").expect("a new file");
+        answer.store(true, Ordering::SeqCst);
+        assert!(run.finishes_within(5));
+        assert!(run.file() == b"another download", "the new file was changed");
     }
 
     #[test]

@@ -143,8 +143,7 @@ supported system.
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds
 the release binary (a minute or two) and downloads `yt-dlp` and `ffmpeg` into
 `target\release\tools`; after that the launcher opens
-`target
-elease\pookye-dm.exe` straight away. No terminal needed.
+`target\release\pookye-dm.exe` straight away. No terminal needed.
 
 The binary is self-contained: the logo is embedded as `assets/mark.png`, the Inter
 faces as `assets/fonts/*.ttf`, and the window needs no decorations or external theme.

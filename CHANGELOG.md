@@ -14,12 +14,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A dropped connection on a site without resume support no longer leaves a damaged file
-  marked complete. The download starts over from zero, and fails with a reason if the
-  connection keeps breaking.
-- Every answer is checked against the byte it was asked for before anything is written,
-  so a site that sends the wrong part, or a file of another size, can't damage a
-  download.
+- When a connection breaks on a site without resume support, the rest of the file is no
+  longer written in the wrong place. The download starts over from zero, and fails with
+  a reason if the connection keeps breaking. A site that gives no size and ends the
+  connection early as if it were done still can't be told from one that finished.
+- Every answer is checked against the byte it was asked for before anything is written.
+  When the size is known, a whole file that doesn't announce that same size is refused
+  too, so an error page can't end up inside a download.
+- Stopping a download while it waits for the site no longer lets it change a newer file
+  of the same name.
 - A site that says it supports ranges but ignores them is downloaded over one stream.
 - A stream no longer reads past the end of its own range when a site sends more than it
   was asked for.

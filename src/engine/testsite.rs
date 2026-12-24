@@ -24,6 +24,10 @@ pub(crate) enum Reply {
     WholeCut(u64),
     /// A whole file that is only this long, as if it had another version.
     WholeOf(u64),
+    /// This body instead of the file, as a complete answer that never says its length.
+    Chunked(Vec<u8>),
+    /// The file without its length, closing the connection after this many bytes.
+    ChunkedCut(u64),
     /// A partial answer that starts at this byte instead of the one asked for.
     PartFrom(u64),
     /// This HTTP status and no body.
@@ -115,31 +119,48 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
 
     /// Sends one answer; false when the connection has to close after it.
     fn answer(&self, stream: &mut TcpStream, ask: &Ask) -> io::Result<bool> {
-        let len = self.data.len() as u64;
+        let reply = (self.reply)(ask);
+        let chunked = matches!(reply, Reply::Chunked(_) | Reply::ChunkedCut(_));
+        let data = match &reply {
+            Reply::Chunked(body) => body,
+            _ => &self.data,
+        };
+        let len = data.len() as u64;
         let (first, last) = ask.range.unwrap_or((0, None));
         let end = last.map_or(len, |last| (last + 1).min(len));
         // The bytes announced are `from..to`; the ones really sent end at `stop`.
-        let (status, from, to, stop) = match (self.reply)(ask) {
+        let (status, from, to, stop) = match reply {
             Reply::Part if ask.range.is_some() => (206, first, end, end),
-            Reply::Part | Reply::Whole => (200, 0, len, len),
-            Reply::WholeCut(stop) => (200, 0, len, stop),
+            Reply::Part | Reply::Whole | Reply::Chunked(_) => (200, 0, len, len),
+            Reply::WholeCut(stop) | Reply::ChunkedCut(stop) => (200, 0, len, stop),
             Reply::WholeOf(len) => (200, 0, len, len),
             Reply::PartFrom(from) => (206, from, end, end),
             Reply::Refuse(status) => (status, 0, 0, 0),
         };
-        let mut head = format!(
-            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n",
-            to - from
-        );
+        let mut head = format!("HTTP/1.1 {status} Test\r\nAccept-Ranges: bytes\r\n");
+        if chunked {
+            head.push_str("Transfer-Encoding: chunked\r\n");
+        } else {
+            head.push_str(&format!("Content-Length: {}\r\n", to - from));
+        }
         if status == 206 {
             head.push_str(&format!("Content-Range: bytes {from}-{}/{len}\r\n", to - 1));
         }
         head.push_str("\r\n");
         stream.write_all(head.as_bytes())?;
-        for piece in self.data[from as usize..stop as usize].chunks(16 * 1024) {
+        for piece in data[from as usize..stop as usize].chunks(16 * 1024) {
             self.wait_turn(ask.peer, piece.len());
+            if chunked {
+                write!(stream, "{:x}\r\n", piece.len())?;
+            }
             stream.write_all(piece)?;
+            if chunked {
+                stream.write_all(b"\r\n")?;
+            }
             self.sent.fetch_add(piece.len() as u64, Ordering::SeqCst);
+        }
+        if chunked && stop == to {
+            stream.write_all(b"0\r\n\r\n")?;
         }
         Ok(stop == to)
     }
