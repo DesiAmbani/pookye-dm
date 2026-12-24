@@ -1,6 +1,6 @@
 # Step 1: speed and safety
 
-Status: waiting for approval
+Status: approved, with pausing added for sites that cannot resume
 
 ## Why
 
@@ -18,14 +18,16 @@ converter, polish, installer and updates, torrents.
 2. **A failing connection no longer fails the download.** If a network drops out, or a
    site only allows a few connections, the others finish its share. The download fails
    only when every connection has given up.
-3. **No damaged files.** If a site cannot continue from the middle, the download starts
-   over from zero. Pausing one of these shows "This site can't resume, so it will start
-   over". If it keeps breaking, the download fails with a reason. It never reports a
-   damaged file as complete.
-4. **No crash on odd links.** A `%` next to an accented letter is kept as it is.
-5. **Websites are locked out.** Web pages can no longer read the download list or add
+3. **Pause works on every site.** When a site cannot continue from the middle, pausing
+   keeps its connection open and reads only a trickle, so resuming carries on from the
+   same byte. This lasts while the app is open and the site keeps the connection.
+4. **No damaged files.** If that connection is lost, the download starts over from zero.
+   If it keeps breaking, the download fails with a reason. It never reports a damaged
+   file as complete.
+5. **No crash on odd links.** A `%` next to an accented letter is kept as it is.
+6. **Websites are locked out.** Web pages can no longer read the download list or add
    downloads. The browser extension and scripts on the PC work as before.
-6. **One copy at a time.** Opening the app again brings the running window to the front,
+7. **One copy at a time.** Opening the app again brings the running window to the front,
    also when it is hidden in the tray.
 
 ## Measured today
@@ -40,6 +42,8 @@ Simulated 24 MB file, 4 connections per network, one network at 8 MB/s and one a
 - A download finishes correctly when one of two networks refuses every request.
 - A site without resume support that drops the connection once gives a correct file. One
   that always drops gives a failed download with a reason, not an endless loop.
+- A download from a site without resume support, paused and resumed, finishes with the
+  right bytes over one single connection, and the paused connection stays alive.
 - A download interrupted after pieces were taken over continues after a restart, and a
   `queue.json` written by the current version still loads.
 - Requests from a web page's origin, or for a host name other than this PC, are refused.
@@ -67,6 +71,9 @@ The first was proposed in the conversation, and the order of work was approved w
   waits before trying again.
 - **Wrong answers:** a request for the middle of a file must get a partial answer that
   starts at the right byte. A full answer is only accepted from byte zero.
+- **Pausing without resume support:** the worker keeps its open response and reads one
+  small block every few seconds until it is resumed or cancelled. Sites with resume
+  support still drop the connection, as today.
 - **Stalls:** a silent connection is dropped after 30 seconds instead of 120.
 - **Display** (`rows.rs`, `networks.rs`): the strip under a download draws each piece at
   its true place in the file, so extra pieces do not squash it. The Networks page lists
