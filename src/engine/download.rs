@@ -624,7 +624,12 @@ impl Worker {
             let read = job.wait_on(segment, || response.read(&mut buffer[..want]));
             let count = match read {
                 // One part has ended, and nobody said whether it was the last.
-                Ok(0) if segment.unbounded && landed && ranges => return Ok(()),
+                Ok(0) if segment.unbounded && landed && status.as_u16() == 206 => {
+                    // A site that did not offer parts at first gets a limited number of
+                    // tries: it may send the whole file each time.
+                    let reason = "The site kept sending only a part of the file";
+                    return if ranges { Ok(()) } else { Err(reason.to_string()) };
+                }
                 Ok(0) if segment.unbounded => {
                     // No size to check against, so this has to be the end of the file.
                     let done = segment.done.load(Ordering::Relaxed);
