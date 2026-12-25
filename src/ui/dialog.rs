@@ -406,6 +406,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         };
         let context = crate::engine::RequestContext {
             format: app.add.format.clone(),
+            video: None,
             ..Default::default()
         };
         match app

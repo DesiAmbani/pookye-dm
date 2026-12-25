@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{RequestContext, SegmentPlan};
+use super::{RequestContext, SegmentPlan, VideoChoice};
 
 const VERSION: u32 = 1;
 
@@ -120,6 +120,8 @@ pub struct SavedContext {
     /// The quality a video page was asked for, so a restart keeps it.
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub video: Option<VideoChoice>,
 }
 
 impl From<&RequestContext> for SavedContext {
@@ -129,6 +131,7 @@ impl From<&RequestContext> for SavedContext {
             referer: context.referer.clone(),
             user_agent: context.user_agent.clone(),
             format: context.format.clone(),
+            video: context.video.clone(),
         }
     }
 }
@@ -140,6 +143,7 @@ impl SavedContext {
             referer: self.referer.clone(),
             user_agent: self.user_agent.clone(),
             format: self.format.clone(),
+            video: self.video.clone(),
         }
     }
 }
@@ -232,6 +236,7 @@ mod tests {
                 referer: None,
                 user_agent: None,
                 format: None,
+                video: None,
             },
         }
     }

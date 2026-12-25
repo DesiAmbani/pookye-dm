@@ -19,7 +19,11 @@ mod video;
 pub use adapters::Adapter;
 pub use download::{proxy_is_valid, ProbeInfo};
 pub use manager::{Job, Manager};
-pub use video::{find_tools, is_video_url, INSTALL_HINT};
+#[allow(unused_imports)] // the video window uses these
+pub use video::{
+    estimate, find_tools, is_video_url, read_page, AudioKind, Playlist, PlaylistEntry, Subtitle,
+    SubtitleChoice, VideoChoice, VideoPage, VideoQuality, INSTALL_HINT,
+};
 
 /// Asks about a link: video pages go through yt-dlp, everything else is a HEAD.
 pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
@@ -139,6 +143,8 @@ pub struct RequestContext {
     pub user_agent: Option<String>,
     /// The yt-dlp format selector a video page was asked for, if chosen.
     pub format: Option<String>,
+    /// What to take from a video page; goes before `format`.
+    pub video: Option<VideoChoice>,
 }
 
 /// One byte range of a job. `done` counts bytes written inside the range.

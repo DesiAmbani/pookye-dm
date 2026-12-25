@@ -14,8 +14,97 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::download::{sanitize_name, set_error, unique_path, FormatOption};
 use super::{now_secs, ProbeInfo, Progress};
+
+/// Everything the video window shows about a page.
+#[derive(Clone, Debug, Default)]
+pub struct VideoPage {
+    pub title: String,
+    pub channel: Option<String>,
+    pub seconds: Option<u64>,
+    /// "3 Nov 2026"
+    pub uploaded: Option<String>,
+    /// PNG, at most 640 wide.
+    pub thumbnail: Option<Vec<u8>>,
+    /// Best first.
+    pub qualities: Vec<VideoQuality>,
+    pub audio_bytes: Option<u64>,
+    /// The page's own first, then automatic ones.
+    pub subtitles: Vec<Subtitle>,
+    pub playlist: Option<Playlist>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoQuality {
+    pub height: u32,
+    /// "8K", "4K", "1440p HD", "Full HD", "HD" or nothing.
+    pub note: &'static str,
+    /// Picture and sound together.
+    pub bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subtitle {
+    pub code: String,
+    pub name: String,
+    pub automatic: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playlist {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaylistEntry {
+    pub url: String,
+    pub title: String,
+    pub seconds: Option<u64>,
+}
+
+/// What to take from a video page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VideoChoice {
+    /// None: the best there is.
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Some: sound only.
+    #[serde(default)]
+    pub audio: Option<AudioKind>,
+    /// Seconds, start and end.
+    #[serde(default)]
+    pub part: Option<(u32, u32)>,
+    #[serde(default)]
+    pub subtitles: Option<SubtitleChoice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AudioKind {
+    Mp3,
+    M4a,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubtitleChoice {
+    pub code: String,
+    pub automatic: bool,
+    /// Inside the video file, rather than a file beside it.
+    pub inside: bool,
+}
+
+/// Reads a page. Blocking; runs on a worker thread. `stop` ends it within a second.
+pub fn read_page(_url: &str, _proxy: Option<&str>, _stop: &AtomicBool) -> Result<VideoPage, String> {
+    Err("Reading video pages isn't ready yet".to_string())
+}
+
+/// Bytes this choice will take, when known: the share of the length for a part.
+pub fn estimate(_page: &VideoPage, _choice: &VideoChoice) -> Option<u64> {
+    None
+}
 
 /// The original's answer when the tools are missing.
 pub const INSTALL_HINT: &str =
