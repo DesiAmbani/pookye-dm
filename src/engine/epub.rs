@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use super::video::command;
+use super::tools::command;
 
 const PAGES_AT_ONCE: usize = 50;
 /// The rank of plain text; headings go from 1, the biggest.

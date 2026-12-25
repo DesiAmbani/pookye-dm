@@ -8,13 +8,13 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use super::download::{sanitize_name, set_error, unique_path, FormatOption};
+use super::tools::{command, kill, path, Tool};
 use super::{now_secs, ProbeInfo, Progress};
 
 /// The original's answer when the tools are missing.
@@ -71,7 +71,7 @@ pub fn is_video_url(url: &str) -> bool {
     false
 }
 
-/// yt-dlp and ffmpeg, from the app's `tools` folder or from `PATH`.
+/// yt-dlp and ffmpeg, each from wherever `tools::path` finds it.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub yt_dlp: PathBuf,
@@ -79,86 +79,16 @@ pub struct Tools {
     pub ffmpeg_dir: PathBuf,
 }
 
-fn executable(dir: &Path, stem: &str) -> Option<PathBuf> {
-    let names: [String; 2] = if cfg!(windows) {
-        [format!("{stem}.exe"), stem.to_string()]
-    } else {
-        [stem.to_string(), format!("{stem}.exe")]
-    };
-    names
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())
-}
-
 /// Both tools have to be there: the original says it needs both.
 pub fn find_tools() -> Option<Tools> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs.push(dir.join("tools"));
-            dirs.push(dir.to_path_buf());
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("tools"));
-        dirs.push(cwd);
-    }
-    for dir in &dirs {
-        if let (Some(yt_dlp), Some(ffmpeg)) = (executable(dir, "yt-dlp"), executable(dir, "ffmpeg")) {
-            return Some(Tools {
-                yt_dlp,
-                ffmpeg,
-                ffmpeg_dir: dir.clone(),
-            });
-        }
-    }
-    let path = std::env::var_os("PATH")?;
-    let yt_dlp = std::env::split_paths(&path).find_map(|dir| executable(&dir, "yt-dlp"))?;
-    let ffmpeg = std::env::split_paths(&path).find_map(|dir| executable(&dir, "ffmpeg"))?;
-    let ffmpeg_dir = ffmpeg.parent().map(Path::to_path_buf).unwrap_or_default();
+    let yt_dlp = path(Tool::YtDlp)?;
+    let ffmpeg = path(Tool::Ffmpeg)?;
+    let ffmpeg_dir = ffmpeg.parent()?.to_path_buf();
     Some(Tools {
         yt_dlp,
         ffmpeg,
         ffmpeg_dir,
     })
-}
-
-/// A child process that never flashes a console window.
-pub(crate) fn command(program: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd
-}
-
-fn kill(pid: u32) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
 }
 
 /// Stops the child when the job is cancelled.
