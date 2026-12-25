@@ -63,7 +63,8 @@ project uses [Semantic Versioning](https://semver.org/).
   closing one for its window.
 - The browser keeps a download when the app doesn't answer the extension within 5 seconds.
 - **Show in folder** selects files whose name or folder has a comma or a space in it.
-- A piece that is split no longer slides backwards in the strip under a download.
+- A piece that is split no longer slides backwards in the strip under a download or on
+  the Networks page.
 
 ### Security
 
@@ -75,6 +76,8 @@ project uses [Semantic Versioning](https://semver.org/).
   command in the file's name.
 - Finished downloads carry the mark Windows gives files from the internet, so it asks
   before running a downloaded program. Only NTFS drives keep the mark.
+- File names no longer end in a dot or space, which Windows drops, and a name Windows
+  keeps for a device, such as `NUL.txt`, gets a `_` in front.
 
 ## [0.1.0-alpha.2] — 2026-11-22
 

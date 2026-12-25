@@ -139,15 +139,28 @@ pub(crate) fn sanitize_name(name: &str) -> String {
             c if (c as u32) < 0x20 => '_',
             c => c,
         })
+        .take(180)
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    // Windows drops dots and spaces at the end, so the file would get another name
+    // than the one kept here. Cut first: the cut can leave one at the end.
+    let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if cleaned.is_empty() {
         "download".to_string()
-    } else if cleaned.len() > 180 {
-        cleaned.chars().take(180).collect()
+    } else if is_device_name(cleaned) {
+        format!("_{cleaned}")
     } else {
-        cleaned
+        cleaned.to_string()
     }
+}
+
+/// Names Windows keeps for devices, whatever extension follows.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || port.map_or(false, |number| {
+            matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
 }
 
 pub(crate) fn name_from_url(url: &str) -> Option<String> {
@@ -769,7 +782,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        client, judge, name_from_url, plan_ranges, supervisor, total_streams, Answer, PlannedRange,
+        client, judge, name_from_url, plan_ranges, sanitize_name, supervisor, total_streams, Answer,
+        PlannedRange,
     };
     use crate::engine::testsite::{sample, site, Reply, Site};
     use crate::engine::{Limiter, Progress, RequestContext, MIN_SEGMENT};
@@ -787,6 +801,26 @@ mod tests {
             bytes[range.network] += range.end - range.start + 1;
         }
         bytes
+    }
+
+    #[test]
+    fn a_name_never_ends_in_what_windows_drops() {
+        assert_eq!(sanitize_name("setup.exe ."), "setup.exe");
+        assert_eq!(sanitize_name(" . setup.exe. . "), "setup.exe");
+        assert_eq!(sanitize_name(". ."), "download");
+        let long = "a".repeat(179);
+        assert_eq!(sanitize_name(&format!("{long}.exe")), long);
+        assert_eq!(sanitize_name(&format!("{long} b.exe")), long);
+    }
+
+    #[test]
+    fn a_name_is_never_a_windows_device() {
+        assert_eq!(sanitize_name("NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_name("con"), "_con");
+        assert_eq!(sanitize_name("Lpt9 .tar.gz"), "_Lpt9 .tar.gz");
+        for fine in ["COM0", "COM10.zip", "console.log", "nul-1.txt"] {
+            assert_eq!(sanitize_name(fine), fine);
+        }
     }
 
     #[test]

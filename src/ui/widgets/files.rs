@@ -49,15 +49,23 @@ fn shell_open(path: &Path) {
     const APARTMENT_THREADED: u32 = 0x2;
     const DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;
+    const SE_ERR_NOASSOC: isize = 31;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // Windows may ask about the file first, and this waits for the answer.
     std::thread::spawn(move || {
-        let verb: Vec<u16> = "open\0".encode_utf16().collect();
         let none = std::ptr::null();
         unsafe {
             // Shell extensions need COM on the thread that calls them.
             let ready = CoInitializeEx(std::ptr::null_mut(), APARTMENT_THREADED | DISABLE_OLE1DDE);
-            ShellExecuteW(0, verb.as_ptr(), path.as_ptr(), none, none, SW_SHOWNORMAL);
+            // No program for this type: let the person choose one.
+            for verb in ["open\0", "openas\0"] {
+                let verb: Vec<u16> = verb.encode_utf16().collect();
+                let result =
+                    ShellExecuteW(0, verb.as_ptr(), path.as_ptr(), none, none, SW_SHOWNORMAL);
+                if result != SE_ERR_NOASSOC {
+                    break;
+                }
+            }
             if ready >= 0 {
                 CoUninitialize();
             }
@@ -70,7 +78,10 @@ pub(crate) fn show_in_folder(path: &Path) {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("explorer")
+            // By its full path: a bare name is looked for beside the app first, where a
+            // download could have put another `explorer.exe`.
+            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let _ = std::process::Command::new(Path::new(&windows).join("explorer.exe"))
                 .raw_arg(select_argument(path))
                 .spawn();
         }
