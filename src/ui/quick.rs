@@ -5,7 +5,7 @@
 //! small card instead. A video link still falls through to the sheet, because
 //! it needs a quality before anything is queued.
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, RichText, Vec2};
 
 use crate::widgets::{self, Pill};
 use crate::{brand, App};
@@ -42,24 +42,10 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
             brand::window_frame().show(ui, |ui| {
                 ui.set_width(WIDTH);
                 ui.horizontal(|ui| {
-                    let button = 128.0;
-                    let field = (ui.available_width() - button - 12.0).max(120.0);
-                    let response = Frame::new()
-                        .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-                        .stroke(Stroke::new(1.0_f32, brand::hairline()))
-                        .corner_radius(CornerRadius::same(brand::R_PILL))
-                        .inner_margin(Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            ui.add_sized(
-                                [field, 24.0],
-                                egui::TextEdit::singleline(&mut app.url_input)
-                                    .frame(false)
-                                    .hint_text(
-                                        RichText::new("Paste a link to a file").color(brand::DIM),
-                                    ),
-                            )
-                        })
-                        .inner;
+                    let button = 136.0;
+                    let field = ui.available_width() - button - ui.spacing().item_spacing.x;
+                    let response =
+                        widgets::field(ui, &mut app.url_input, "Paste a link to a file", field);
                     // The popup exists to be typed into, so it takes the caret
                     // as it opens; the request is repeated until focus lands.
                     if app.quick_fresh {
@@ -68,31 +54,12 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         start = true;
                     }
-                    ui.add_space(4.0);
                     if widgets::pill_sized(ui, "Start download", Pill::Primary, button) {
                         start = true;
                     }
                 });
 
-                ui.add_space(7.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Save to").size(10.6).color(brand::DIM));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(app.settings.folder.as_str())
-                                .size(10.6)
-                                .color(brand::MUTED),
-                        )
-                        .truncate(),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "· {} streams per network",
-                            app.settings.connections
-                        ))
-                        .size(10.6)
-                        .color(brand::DIM),
-                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::pill(ui, "Change", Pill::Quiet) {
                             change = true;
@@ -100,15 +67,22 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                         if widgets::text_link(ui, "More options") {
                             more = true;
                         }
+                        // A long folder gives way to the two actions.
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            widgets::hint(ui, "Save to");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(app.settings.folder.as_str())
+                                        .size(brand::SMALL)
+                                        .color(brand::MUTED),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(app.settings.folder.as_str());
+                        });
                     });
                 });
-
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new("Enter starts · Esc closes")
-                        .size(9.6)
-                        .color(brand::DIM),
-                );
+                widgets::hint(ui, "Enter starts · Esc closes");
             });
         });
 

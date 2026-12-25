@@ -7,6 +7,7 @@ mod prelude;
 mod schedule;
 mod settings;
 mod speed;
+mod tools;
 
 use eframe::egui;
 

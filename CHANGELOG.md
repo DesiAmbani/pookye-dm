@@ -14,7 +14,21 @@ project uses [Semantic Versioning](https://semver.org/).
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
 
+- **A colour per network**: the Networks page shows each network in its own colour, the
+  same for every download.
+- **Tools** in the settings lists yt-dlp, ffmpeg, Deno and MuPDF with their versions, and
+  installs or updates each one.
+- **Browse** in the settings chooses the download folder.
+- The browser extension has a switch, **Send downloads to Pookye**. Off means the browser
+  keeps its downloads; the right-click entry still works.
+
 ### Changed
+
+- Hints in empty fields are dimmer than typed text, labels are easier to read, and figures
+  have a fixed width so they line up.
+- The settings are grouped, and those that did nothing are gone. Older settings files
+  still load.
+- The extension's popup and icons have the app's black and gold.
 
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
@@ -25,6 +39,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - Building from source needs Rust 1.88 or newer, which the libraries already required.
 
 ### Fixed
+
+- Figures on the Networks page no longer lie on the bars, long names stay inside the
+  window, and a finished download shows no speed.
 
 - When a connection breaks on a site without resume support, the rest of the file is no
   longer written in the wrong place. The download starts over from zero, and fails with

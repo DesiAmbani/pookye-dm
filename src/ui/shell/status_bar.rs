@@ -15,7 +15,7 @@ impl App {
                     Stroke::new(1.0_f32, brand::hairline()),
                 );
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(18.0);
+                    ui.add_space(12.0);
                     let speed = self.manager.total_speed();
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                     ui.painter().circle_filled(
@@ -29,11 +29,11 @@ impl App {
                     );
                     ui.label(
                         RichText::new(if speed > 0.0 {
-                            format!("Average speed {}", format_speed(speed))
+                            format_speed(speed)
                         } else {
                             "Idle".to_string()
                         })
-                        .size(10.6)
+                        .size(brand::SMALL)
                         .color(brand::MUTED),
                     );
                     ui.label(
@@ -42,11 +42,11 @@ impl App {
                             format_bytes(self.manager.total_downloaded()),
                             self.settings.connections
                         ))
-                        .size(10.6)
+                        .size(brand::SMALL)
                         .color(brand::DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(18.0);
+                        ui.add_space(12.0);
                         let awaiting = self.bridge.awaiting_count();
                         let bridge = match self.bridge.port() {
                             Some(port) if awaiting > 0 => {
@@ -55,13 +55,18 @@ impl App {
                             Some(port) => format!("Browser bridge · {port}"),
                             None => "Browser bridge offline".to_string(),
                         };
-                        ui.label(RichText::new(bridge).size(10.2).color(brand::DIM));
+                        ui.label(RichText::new(bridge).size(brand::SMALL).color(brand::DIM));
                         ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(self.settings.folder.as_str())
-                                .size(10.2)
-                                .color(brand::DIM),
-                        );
+                        // The folder gives way when the window is narrow.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(self.settings.folder.as_str())
+                                    .size(brand::SMALL)
+                                    .color(brand::DIM),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(self.settings.folder.as_str());
                     });
                 });
             });

@@ -170,8 +170,9 @@ pub(crate) fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> 
 /// A slider `width` wide, its value box included. The box is centred on the rail and as
 /// wide for every value, so sliders under each other line up.
 pub(crate) fn slider(ui: &mut Ui, slider: egui::Slider<'_>, width: f32) -> Response {
-    const VALUE_W: f32 = 88.0;
-    ui.scope(|ui| {
+    const VALUE_W: f32 = 96.0;
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(width, brand::CONTROL_H), row, |ui| {
         let spacing = ui.spacing_mut();
         spacing.item_spacing.x = 12.0;
         spacing.slider_width = width - VALUE_W - 12.0;
