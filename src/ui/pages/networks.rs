@@ -2,6 +2,20 @@
 
 use super::prelude::*;
 
+/// The ranges still being fetched, as `(length, done, start, network)`. One of
+/// unknown size always reads as full, so it counts until the job completes.
+fn open_ranges(
+    status: Status,
+    total: u64,
+    segments: &[(u64, u64, u64, usize)],
+) -> Vec<(u64, u64, u64, usize)> {
+    segments
+        .iter()
+        .filter(|(length, done, ..)| status != Status::Completed && (done < length || total == 0))
+        .copied()
+        .collect()
+}
+
 pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     page_heading(
         ui,
@@ -20,15 +34,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                     continue;
                 }
                 shown += 1;
-                // Ranges still being fetched. One of unknown size always reads
-                // as full, so it counts until the job completes.
-                let unknown = job.progress.total() == 0;
-                let open: Vec<_> = segments
-                    .iter()
-                    .filter(|(length, done, ..)| {
-                        job.status != Status::Completed && (done < length || unknown)
-                    })
-                    .collect();
+                let open = open_ranges(job.status, job.progress.total(), &segments);
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -41,7 +47,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                             if !open.is_empty() {
                                 let plural = if open.len() == 1 { "" } else { "s" };
                                 ui.label(
-                                    RichText::new(format!("{} connection{plural}", open.len()))
+                                    RichText::new(format!("{} piece{plural} left", open.len()))
                                         .size(10.5)
                                         .color(brand::DIM),
                                 );
@@ -118,14 +124,14 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(5.0);
                     }
                     for (index, (length, done, start, network)) in open.into_iter().enumerate() {
-                        let part = if *length == 0 {
+                        let part = if length == 0 {
                             0.0
                         } else {
-                            (*done as f32 / *length as f32).clamp(0.0, 1.0)
+                            (done as f32 / length as f32).clamp(0.0, 1.0)
                         };
                         let lane = job
                             .networks
-                            .get(*network)
+                            .get(network)
                             .cloned()
                             .unwrap_or_else(|| "Default route".to_string());
                         ui.horizontal(|ui| {
@@ -137,21 +143,21 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                             let bar_width = (ui.available_width() - 300.0).max(60.0);
                             w::segment(
                                 ui,
-                                egui::Id::new(("net", job.id, *start)),
+                                egui::Id::new(("net", job.id, start, length)),
                                 part,
                                 bar_width,
                             );
                             ui.label(
                                 RichText::new(format!(
                                     "{} / {}",
-                                    format_bytes(*done),
-                                    format_bytes(*length)
+                                    format_bytes(done),
+                                    format_bytes(length)
                                 ))
                                 .size(10.0)
                                 .color(brand::MUTED),
                             );
                             ui.label(
-                                RichText::new(format!("byte {} · {}", format_bytes(*start), lane))
+                                RichText::new(format!("byte {} · {}", format_bytes(start), lane))
                                     .size(9.6)
                                     .color(brand::DIM),
                             );
@@ -176,4 +182,24 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pieces_still_being_fetched_are_open() {
+        let (full, half) = ((100, 100, 0, 0), (100, 50, 100, 1));
+        assert_eq!(open_ranges(Status::Downloading, 200, &[full, half]), [half]);
+        assert_eq!(open_ranges(Status::Paused, 200, &[full, half]), [half]);
+        assert!(open_ranges(Status::Completed, 200, &[full, half]).is_empty());
+    }
+
+    #[test]
+    fn a_piece_of_unknown_size_is_open_until_the_job_completes() {
+        let unknown = (700, 700, 0, 0);
+        assert_eq!(open_ranges(Status::Downloading, 0, &[unknown]), [unknown]);
+        assert!(open_ranges(Status::Completed, 0, &[unknown]).is_empty());
+    }
 }

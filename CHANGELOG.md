@@ -22,6 +22,7 @@ project uses [Semantic Versioning](https://semver.org/).
   app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
   `PATH`. Loose copies beside the app or in the folder it was started from are no longer
   used.
+- Building from source needs Rust 1.88 or newer, which the libraries already required.
 
 ### Fixed
 
@@ -41,6 +42,12 @@ project uses [Semantic Versioning](https://semver.org/).
   app. A `%` that is not followed by two hex digits is kept as it is.
 - Clicking the tray icon while the window is open no longer moves the window to the
   top left corner.
+- Opening the app while the last copy is still closing starts it, instead of asking the
+  closing one for its window.
+- The browser keeps a download when the app doesn't answer the extension within 5 seconds.
+- **Show in folder** selects files whose name or folder has a comma or a space in it.
+- A piece that is split no longer slides backwards in the strip under a download or on
+  the Networks page.
 
 ### Security
 
@@ -48,6 +55,12 @@ project uses [Semantic Versioning](https://semver.org/).
   Only browser extensions and programs on this PC are answered.
 - A web page can no longer close the app by sending the local API a request that declares
   a huge body.
+- Opening a download no longer goes through the command prompt, where a site could hide a
+  command in the file's name.
+- Finished downloads carry the mark Windows gives files from the internet, so it asks
+  before running a downloaded program. Only NTFS drives keep the mark.
+- File names no longer end in a dot or space, which Windows drops, and a name Windows
+  keeps for a device, such as `NUL.txt`, gets a `_` in front.
 
 ## [0.1.0-alpha.2] — 2026-11-22
 

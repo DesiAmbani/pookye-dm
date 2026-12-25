@@ -736,6 +736,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.bridge.closing.store(true, std::sync::atomic::Ordering::Relaxed);
         store::save(&self.settings);
         // An empty queue clears the file, so a clean exit leaves nothing to
         // resume and the next launch starts with a blank list.
