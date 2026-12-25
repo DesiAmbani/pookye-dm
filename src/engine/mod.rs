@@ -34,6 +34,7 @@ pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
     download::probe(url, proxy)
 }
 
+use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
@@ -158,8 +159,9 @@ pub struct Segment {
     /// Which selected network carries this range; 0 when there is only one.
     pub network: AtomicUsize,
     /// Held while bytes are written and while the range is split, so the two never
-    /// overlap. Never take the list of ranges while holding it.
-    pub(crate) edge: Mutex<()>,
+    /// overlap. Never take the list of ranges while holding it. Holds the file while a
+    /// worker writes to it, so others can close it when that worker is stuck.
+    pub(crate) edge: Mutex<Option<File>>,
     /// A worker is on this range. Only that worker writes in it.
     pub(crate) busy: AtomicBool,
     /// Bytes per second lately; 0 while unknown.
@@ -184,7 +186,7 @@ impl Segment {
             done: AtomicU64::new(plan.done),
             unbounded: plan.unbounded,
             network: AtomicUsize::new(plan.network),
-            edge: Mutex::new(()),
+            edge: Mutex::new(None),
             busy: AtomicBool::new(false),
             rate: AtomicU64::new(0),
             waiting: AtomicU64::new(0),

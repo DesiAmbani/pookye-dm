@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use reqwest::blocking::Client;
 
-use super::download::{client, name_from_url, sanitize_name, supervisor, total_streams};
+use super::download::{
+    client, is_partial_file, name_from_url, sanitize_name, supervisor, total_streams,
+};
 use super::resume::{self, SavedContext, SavedJob, SavedSegment};
 use super::video::{find_tools, is_video_url, INSTALL_HINT, supervisor as video_supervisor};
 use super::{
@@ -556,7 +558,7 @@ impl Manager {
 
             // The worker marks the file after its last byte, so its end is waited for:
             // nothing offers to open a file that has no mark yet.
-            if job.progress.finished.load(Ordering::Relaxed)
+            if job.progress.finished.load(Ordering::Acquire)
                 && job.worker.as_ref().map_or(true, |worker| worker.is_finished())
                 && matches!(job.status, Status::Downloading | Status::Paused)
             {
@@ -697,20 +699,19 @@ impl Manager {
         }
     }
 
-    /// Removes a finished job and deletes the partial file it wrote.
+    /// Removes a finished job and deletes the file it wrote. Only that one: a job that
+    /// never got as far as making a file may show the name of somebody else's.
     pub fn remove_with_file(&mut self, id: u64) {
         let path = self
             .jobs
             .iter()
             .find(|job| job.id == id)
             .filter(|job| !job.status.is_active())
-            .map(|job| job.path());
+            .and_then(|job| job.own_file());
         if let Some(path) = path {
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-            }
-            self.remove(id);
+            let _ = std::fs::remove_file(path);
         }
+        self.remove(id);
     }
 
     /// Compact JSON view of the queue, served by the local API.
@@ -811,6 +812,9 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
     let file_name = saved.file_name;
     let segments: Vec<SegmentPlan> = saved.segments.iter().map(|s| s.plan(lanes)).collect();
     let carried: u64 = segments.iter().map(|segment| segment.done).sum();
+    // A job has ranges only once it has made its file.
+    let owned = !segments.is_empty() && is_partial_file(&folder.join(&file_name), saved.total);
+    let name_slot = Arc::new(Mutex::new(owned.then(|| file_name.clone())));
 
     let resume = (!saved.is_video && saved.total > 0 && saved.ranges && !segments.is_empty()).then(
         || ResumePlan {
@@ -862,7 +866,7 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
         run_secs: None,
         history: Vec::new(),
         requested_name: saved.requested_name,
-        name_slot: Arc::new(Mutex::new(None)),
+        name_slot,
         context: saved.context.to_context(),
         is_video: saved.is_video,
         started: false,
@@ -1012,6 +1016,16 @@ impl Job {
             .unwrap_or_else(|| self.file_name.clone())
     }
 
+    /// The file this job made. The slot is filled once there is one, except for a
+    /// video: that has its title early, and its file only when it completes.
+    fn own_file(&self) -> Option<PathBuf> {
+        if self.is_video && self.status != Status::Completed {
+            return None;
+        }
+        let name = self.name_slot.lock().ok()?.clone()?;
+        Some(self.folder.join(name))
+    }
+
     pub fn path(&self) -> PathBuf {
         self.folder.join(self.display_name())
     }
@@ -1043,6 +1057,113 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::engine::testsite::{sample, site, Reply};
+
+    fn until(manager: &mut Manager, id: u64, ready: impl Fn(&Job) -> bool) {
+        for _ in 0..500 {
+            manager.tick();
+            if manager.jobs.iter().any(|job| job.id == id && ready(job)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("job {id} never got there");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("pookye-test-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn deleting_a_download_stopped_early_spares_the_next_one() {
+        let folder = folder("spares-next");
+        let site = site(sample(300_000), |_| f64::INFINITY, |ask| {
+            if ask.hit == 0 {
+                thread::sleep(Duration::from_millis(300));
+            }
+            Reply::Part
+        });
+        let mut manager = Manager::new(3, 0);
+        let add = |manager: &mut Manager| {
+            manager.add(site.url.clone(), None, &folder, 1, RequestContext::default()).unwrap()
+        };
+        let stopped = add(&mut manager);
+        thread::sleep(Duration::from_millis(100));
+        manager.cancel(stopped);
+        until(&mut manager, stopped, |job| job.progress.finished.load(Ordering::Relaxed));
+        let next = add(&mut manager);
+        until(&mut manager, next, |job| job.status == Status::Completed);
+        manager.remove_with_file(stopped);
+        assert!(folder.join("file.bin").exists());
+        assert_eq!(manager.jobs.len(), 1);
+        // The one that made the file still takes it along.
+        manager.remove_with_file(next);
+        assert!(!folder.join("file.bin").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn deleting_a_failed_link_spares_a_file_that_was_there() {
+        let folder = folder("spares-own");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("file.bin"), "mine").unwrap();
+        let site = site(Vec::new(), |_| f64::INFINITY, |_| Reply::Refuse(404));
+        let mut manager = Manager::new(3, 0);
+        let id =
+            manager.add(site.url.clone(), None, &folder, 1, RequestContext::default()).unwrap();
+        until(&mut manager, id, |job| job.status == Status::Failed);
+        manager.remove_with_file(id);
+        assert!(folder.join("file.bin").exists());
+        assert!(manager.jobs.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn deleting_a_restored_download_takes_only_its_own_partial_file() {
+        let folder = folder("restored-row");
+        std::fs::create_dir_all(&folder).unwrap();
+        let restored = |segments: &str| {
+            let folder = serde_json::to_string(&folder).unwrap();
+            let text = format!(
+                r#"{{"url":"http://h/part.bin","file_name":"part.bin","folder":{folder},
+                    "paused":true,"total":1000,"ranges":true,"segments":[{segments}]}}"#
+            );
+            restore_job(serde_json::from_str(&text).unwrap()).unwrap()
+        };
+        let mut manager = Manager::new(1, 0);
+        let mut deletes = |segments: &str, length: usize| {
+            std::fs::write(folder.join("part.bin"), vec![0; length]).unwrap();
+            manager.jobs = vec![restored(segments)];
+            manager.cancel(0);
+            manager.remove_with_file(0);
+            !folder.join("part.bin").exists()
+        };
+        let half = r#"{"start":0,"end":999,"done":500}"#;
+        assert!(deletes(half, 1000));
+        // Never started, so the file is not its own; then one of another length.
+        assert!(!deletes("", 1000));
+        assert!(!deletes(half, 4));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_failed_video_leaves_the_file_of_that_name_alone() {
+        let folder = folder("video-row");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Title.mp4"), "mine").unwrap();
+        let mut manager = Manager::new(1, 0);
+        manager.set_allowed(false);
+        let url = "http://127.0.0.1:9/video".to_string();
+        let id = manager.add(url, None, &folder, 1, RequestContext::default()).unwrap();
+        // The title is known before any file is made.
+        *manager.jobs[0].name_slot.lock().unwrap() = Some("Title.mp4".to_string());
+        manager.jobs[0].is_video = true;
+        manager.jobs[0].status = Status::Failed;
+        manager.remove_with_file(id);
+        assert!(folder.join("Title.mp4").exists());
+        assert!(manager.jobs.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_mark_names_the_internet_zone() {

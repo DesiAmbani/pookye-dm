@@ -45,7 +45,9 @@ pub(crate) struct Site {
 
 struct Shared<F> {
     data: Vec<u8>,
-    rate: fn(Ipv4Addr) -> f64,
+    rate: Box<dyn Fn(Ipv4Addr) -> f64 + Send + Sync>,
+    /// Bytes handed to the network at a time.
+    piece: usize,
     reply: F,
     hits: Arc<AtomicUsize>,
     sent: Arc<AtomicU64>,
@@ -59,7 +61,17 @@ struct Shared<F> {
 /// all its connections.
 pub(crate) fn site(
     data: Vec<u8>,
-    rate: fn(Ipv4Addr) -> f64,
+    rate: impl Fn(Ipv4Addr) -> f64 + Send + Sync + 'static,
+    reply: impl Fn(&Ask) -> Reply + Send + Sync + 'static,
+) -> Site {
+    site_in_pieces(16 * 1024, data, rate, reply)
+}
+
+/// The same, sending `piece` bytes at a time.
+pub(crate) fn site_in_pieces(
+    piece: usize,
+    data: Vec<u8>,
+    rate: impl Fn(Ipv4Addr) -> f64 + Send + Sync + 'static,
     reply: impl Fn(&Ask) -> Reply + Send + Sync + 'static,
 ) -> Site {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -68,7 +80,8 @@ pub(crate) fn site(
     let sent = Arc::new(AtomicU64::new(0));
     let shared = Arc::new(Shared {
         data,
-        rate,
+        rate: Box::new(rate),
+        piece,
         reply,
         hits: hits.clone(),
         sent: sent.clone(),
@@ -155,7 +168,7 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
         }
         head.push_str("\r\n");
         stream.write_all(head.as_bytes())?;
-        for piece in data[from as usize..stop as usize].chunks(16 * 1024) {
+        for piece in data[from as usize..stop as usize].chunks(self.piece) {
             self.wait_turn(ask.peer, piece.len());
             if chunked {
                 write!(stream, "{:x}\r\n", piece.len())?;

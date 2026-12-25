@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use super::{Segment, SegmentPlan, CHUNK, STALLED_MS};
 
-/// Less than this is not worth a new request.
+/// Less than this is not worth a new request, unless it takes `LONG` or more.
 const WORTH_SHARING: u64 = 128 * 1024;
+/// Seconds a small range may take before others help with it.
+const LONG: u64 = 3;
 
 pub(crate) enum Claim {
     /// A range nobody else works on; `busy` is set and is the worker's to clear.
@@ -24,7 +26,8 @@ pub(crate) struct Asker {
     pub rate: u64,
     /// The site can answer from the middle of the file.
     pub ranges: bool,
-    /// It may take bytes from a range another worker is on.
+    /// It may take bytes from a range another worker is on. Not after a failed request,
+    /// unless bytes reached it before: then it was probably only a hiccup.
     pub may_split: bool,
 }
 
@@ -77,7 +80,8 @@ pub(crate) fn claim(segments: &mut Vec<Arc<Segment>>, asker: &Asker, now_ms: u64
                 rate => rate,
             };
             let ends_soon = left < rate / 2;
-            (left >= WORTH_SHARING && !ends_soon)
+            let trickles = rate > 0 && left / rate >= LONG;
+            ((left >= WORTH_SHARING || trickles) && !ends_soon)
                 .then(|| (index, left as f64 / rate.max(1) as f64))
         })
         .max_by(|a, b| a.1.total_cmp(&b.1));
@@ -87,13 +91,15 @@ pub(crate) fn claim(segments: &mut Vec<Arc<Segment>>, asker: &Asker, now_ms: u64
 
     let segment = segments[index].clone();
     // The interface reads this list, so it must not wait here for a disk write.
-    let Ok(_edge) = segment.edge.try_lock() else {
+    let Ok(mut edge) = segment.edge.try_lock() else {
         return Claim::Wait;
     };
     // Looked at again now that nobody can write: bytes may have landed since.
     let left = segment.left();
     let done = segment.done.load(Ordering::Relaxed);
     let (kept, patience) = if time_left.is_infinite() {
+        // Its worker may be stuck for a while yet, and must not keep the file open.
+        *edge = None;
         // The next worker waits longer before it loses the range in turn. Otherwise a
         // site that needs over 3 seconds to answer would see workers swap a range forever.
         (0, segment.patience * 2)
@@ -104,9 +110,10 @@ pub(crate) fn claim(segments: &mut Vec<Arc<Segment>>, asker: &Asker, now_ms: u64
         } else {
             (left as u128 * rate as u128 / (rate as u128 + asker.rate as u128)) as u64
         };
-        // A share under one block saves nothing, and a slow worker could hold up the
+        // A slow worker's share under one block saves nothing, and it could hold up the
         // end of the file with it.
-        if left - kept < CHUNK as u64 {
+        let share = left - kept;
+        if share < CHUNK as u64 && share < kept {
             return Claim::Wait;
         }
         (kept, STALLED_MS)
@@ -150,6 +157,7 @@ fn hand_over(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::Arc;
 
@@ -266,9 +274,21 @@ mod tests {
     fn a_range_about_to_end_is_left_alone() {
         let mut segments = vec![busy(0, 400_000, 0, 1_000_000)];
         assert!(matches!(claim(&mut segments, &asker(1, 1_000_000), 0), Claim::Wait));
-        // Slow enough, but too small for a request of its own.
-        let mut segments = vec![busy(0, 100_000, 0, 1_000)];
+        // Small, and done in 2 seconds.
+        let mut segments = vec![busy(0, 100_000, 0, 50_000)];
         assert!(matches!(claim(&mut segments, &asker(1, 1_000_000), 0), Claim::Wait));
+        // Small, and nobody knows how long it takes.
+        let mut segments = vec![busy(0, 100_000, 0, 0)];
+        assert!(matches!(claim(&mut segments, &asker(1, 0), 0), Claim::Wait));
+    }
+
+    #[test]
+    fn a_small_range_at_a_trickle_is_shared() {
+        for left in [100_000, 40_000] {
+            let mut segments = vec![busy(0, left, 0, 1_000)];
+            work(claim(&mut segments, &asker(1, 1_000_000), 0));
+            assert!(segments[0].length() < 200);
+        }
     }
 
     #[test]
@@ -292,12 +312,15 @@ mod tests {
         // Small and unmeasured: neither protects a range nobody is getting bytes for.
         let stuck = busy(0, 1000, 0, 0);
         stuck.waiting.store(5_000, Relaxed);
+        let file = File::open(std::env::current_exe().expect("this program"));
+        *stuck.edge.lock().expect("the edge") = file.ok();
         let mut segments = vec![stuck.clone()];
         let taken = work(claim(&mut segments, &asker(1, 0), 10_000));
         assert_eq!(listed(&segments), [(0, 1000, 0, 1)]);
         assert!(Arc::ptr_eq(&segments[0], &taken));
-        // The stuck worker finds nothing left to write.
+        // The stuck worker finds nothing left to write, and holds nothing open.
         assert_eq!(stuck.left(), 0);
+        assert!(stuck.edge.lock().expect("the edge").is_none());
 
         // As silent as the first one, but the second worker gets more time.
         taken.waiting.store(10_000, Relaxed);

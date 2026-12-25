@@ -1,7 +1,7 @@
 //! Probing a link and moving its bytes: the range workers and the supervisor.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -203,6 +203,19 @@ pub(crate) fn unique_path(folder: &Path, name: &str) -> PathBuf {
     folder.join(format!("{stem}-{}{ext}", now_secs()))
 }
 
+/// Creates a new file under `name`, or a free name like it. Never opens one that is
+/// there already, also when another download takes the name at the same moment.
+fn create_unique(folder: &Path, name: &str) -> std::io::Result<(File, PathBuf)> {
+    let mut tries = 0;
+    loop {
+        let path = unique_path(folder, name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && tries < 100 => tries += 1,
+            result => return result.map(|file| (file, path)),
+        }
+    }
+}
+
 /// One pickable video quality, as yt-dlp names it: the selector to hand back
 /// when the choice is made, and what it costs.
 #[derive(Clone, Debug)]
@@ -229,6 +242,13 @@ struct Probe {
     ranges: bool,
     suggested: Option<String>,
     is_video: bool,
+}
+
+/// Whether this is still a file a download of `total` bytes wrote: it gets its full
+/// length when it is made. A download of unknown size grows its file as it goes.
+pub(crate) fn is_partial_file(path: &Path, total: u64) -> bool {
+    std::fs::metadata(path)
+        .map_or(false, |file| file.is_file() && (total == 0 || file.len() == total))
 }
 
 /// Asks the server for the size, name and range support of a link.
@@ -413,7 +433,7 @@ impl Shared {
     }
 }
 
-fn hold_edge(segment: &Segment) -> MutexGuard<'_, ()> {
+fn hold_edge(segment: &Segment) -> MutexGuard<'_, Option<File>> {
     segment.edge.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -427,18 +447,22 @@ struct Worker {
 }
 
 impl Worker {
+    fn asker(&self, ranges: bool) -> Asker {
+        Asker {
+            network: self.network,
+            rate: self.rate,
+            ranges,
+            may_split: ranges && (self.failures == 0 || self.rate > 0),
+        }
+    }
+
     fn run(mut self, job: &Shared) {
         while !job.is_over() {
             if job.progress.pause.load(Ordering::Relaxed) {
                 thread::sleep(IDLE);
                 continue;
             }
-            let asker = Asker {
-                network: self.network,
-                rate: self.rate,
-                ranges: job.ranges,
-                may_split: job.ranges && self.failures == 0,
-            };
+            let asker = self.asker(job.ranges);
             let claimed = match job.progress.segments.lock() {
                 Ok(mut segments) => claim(&mut segments, &asker, job.now_ms()),
                 Err(_) => return,
@@ -452,6 +476,7 @@ impl Worker {
                 Claim::Done => return,
             };
             let result = self.fetch(job, &segment);
+            *hold_edge(&segment) = None;
             // Release pairs with `claim`: whoever takes it next sees every byte counted.
             segment.busy.store(false, Ordering::Release);
             if let Err(reason) = result {
@@ -503,8 +528,8 @@ impl Worker {
             });
         }
 
-        let mut file = {
-            let _edge = hold_edge(segment);
+        {
+            let mut edge = hold_edge(segment);
             // The wait may have been long: a stopped job's file name may be in use
             // again, and a stalled range belongs to another worker by now.
             if job.is_over() || segment.left() == 0 {
@@ -526,13 +551,13 @@ impl Worker {
                 Ok(file)
             });
             match opened {
-                Ok(file) => file,
+                Ok(file) => *edge = Some(file),
                 Err(e) => {
                     job.fail(format!("could not write the file: {e}"));
                     return Ok(());
                 }
             }
-        };
+        }
 
         let mut buffer = vec![0u8; CHUNK];
         let mut landed = false;
@@ -581,13 +606,18 @@ impl Worker {
             };
 
             let kept = {
-                let _edge = hold_edge(segment);
+                let mut edge = hold_edge(segment);
                 if job.is_over() {
                     return Ok(());
                 }
                 // The end may have moved closer while the site kept us waiting.
                 let kept = segment.left().min(count as u64);
-                if let Err(e) = file.write_all(&buffer[..kept as usize]) {
+                // No file means that another worker took the range over and closed it.
+                let written = match edge.as_mut() {
+                    Some(file) => file.write_all(&buffer[..kept as usize]),
+                    None => Ok(()),
+                };
+                if let Err(e) = written {
                     job.fail(format!("could not write the file: {e}"));
                     return Ok(());
                 }
@@ -600,6 +630,10 @@ impl Worker {
                 // Without ranges these bytes are lost with the connection, so they
                 // don't count as getting anywhere.
                 self.failures = 0;
+            }
+            if kept == 0 {
+                // Nothing of this counts, so it must not be measured as a speed near zero.
+                return Ok(());
             }
             since_hold = since_hold.saturating_add(count);
             job.limiter.consume(count as u64, &job.progress.cancel);
@@ -717,55 +751,47 @@ pub(crate) fn supervisor(
 
         // A restarted job keeps the file it was writing, and only carries on
         // when the server still offers the same bytes over ranges. A file that
-        // has gone from the folder, or a size that changed under it, means the
-        // bytes already on disk are no longer this file's, so it starts again
+        // has gone from the folder, or a size that changed in either place, means
+        // the bytes already on disk are no longer this file's, so it starts again
         // under a free name instead of writing into them.
-        let mut resume = resume.filter(|plan| {
-            total > 0 && plan.total == total && info.ranges && !plan.segments.is_empty()
+        let kept = resume.filter(|plan| {
+            total > 0
+                && plan.total == total
+                && info.ranges
+                && !plan.segments.is_empty()
+                && is_partial_file(&folder.join(&plan.name), total)
         });
-        let mut path = match &resume {
-            Some(plan) => folder.join(&plan.name),
-            None => unique_path(&folder, &name),
-        };
-        if resume.is_some() && !path.is_file() {
-            resume = None;
-            path = unique_path(&folder, &name);
-        }
-        if let Some(final_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
-            if let Ok(mut slot) = file_name_slot.lock() {
-                *slot = Some(final_name);
-            }
-        }
 
-        progress.total.store(total, Ordering::Relaxed);
-
-        // Stopped during the probe: the name may belong to a newer download by now.
+        // Stopped during the probe: nothing was made, and a kept name may belong to a
+        // newer download by now.
         if progress.cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
 
-        // A fresh file is truncated; a resumed one is opened as it is, so the
-        // ranges still to fetch keep the bytes already in them.
-        let file = match &resume {
-            Some(_) => OpenOptions::new().write(true).open(&path),
-            None => File::create(&path),
-        }
-        .map_err(|e| format!("could not open the file: {e}"))?;
-        if total > 0 {
-            let length = file.metadata().map(|m| m.len()).unwrap_or(0);
-            if length != total {
-                let _ = file.set_len(total);
-            }
-        }
-        drop(file);
-
-        // A resumed job keeps the ranges it had, so the bytes on disk stay where they
-        // were written, and counts the bytes it already holds.
         let lanes = binds.len().max(1);
-        let plans = match resume {
-            Some(plan) => plan.segments,
-            None => plan_ranges(total, info.ranges, connections, lanes),
+        let (path, plans) = match kept {
+            // The ranges it had, so the bytes on disk stay where they were written.
+            Some(plan) => (folder.join(&plan.name), plan.segments),
+            None => {
+                // The old ranges go first: saved together with the new name, they would
+                // pass an empty file off as partly done.
+                if let Ok(mut slot) = progress.segments.lock() {
+                    slot.clear();
+                }
+                let (file, path) = create_unique(&folder, &name)
+                    .map_err(|e| format!("could not open the file: {e}"))?;
+                if total > 0 {
+                    let _ = file.set_len(total);
+                }
+                (path, plan_ranges(total, info.ranges, connections, lanes))
+            }
         };
+        // Only now, since the file under this name is the one that goes with the job.
+        if let Ok(mut slot) = file_name_slot.lock() {
+            *slot = path.file_name().map(|name| name.to_string_lossy().to_string());
+        }
+        progress.total.store(total, Ordering::Relaxed);
+
         let carried: u64 = plans.iter().map(|plan| plan.done).sum();
         progress.bytes.store(carried, Ordering::Relaxed);
         if let Ok(mut slot) = progress.segments.lock() {
@@ -821,11 +847,11 @@ pub(crate) fn supervisor(
         };
 
         // Workers stuck in a request are not waited for, only a write that is going on.
-        // After this none of them touches the file or the counters.
+        // After this none of them touches the file or the counters, or has it open.
         job.over.store(true, Ordering::Relaxed);
         let segments = progress.segments.lock().map(|list| list.clone()).unwrap_or_default();
         for segment in segments {
-            drop(hold_edge(&segment));
+            *hold_edge(&segment) = None;
         }
         result
     })();
@@ -833,7 +859,8 @@ pub(crate) fn supervisor(
     if !progress.cancel.load(Ordering::Relaxed) && result.is_err() {
         set_error(&progress, result.err().unwrap_or_default());
     }
-    progress.finished.store(true, Ordering::Relaxed);
+    // Release: whoever sees it also sees the outcome, the name and every byte counted.
+    progress.finished.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -846,9 +873,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        client, judge, name_from_url, plan_ranges, sanitize_name, supervisor, total_streams, Answer,
+        client, create_unique, judge, name_from_url, plan_ranges, sanitize_name, supervisor,
+        total_streams, Answer, Worker,
     };
-    use crate::engine::testsite::{sample, site, Reply, Site};
+    use crate::engine::testsite::{sample, site, site_in_pieces, Reply, Site};
     use crate::engine::{
         Limiter, Progress, RequestContext, ResumePlan, SegmentPlan, MIN_SEGMENT,
     };
@@ -1088,6 +1116,36 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    #[test]
+    fn downloads_that_start_together_never_share_a_file() {
+        let folder = std::env::temp_dir().join(format!("pookye-test-{}-names", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let made: Vec<_> = (0..16)
+            .map(|_| {
+                let folder = folder.clone();
+                thread::spawn(move || create_unique(&folder, "file.bin").expect("a file").1)
+            })
+            .collect();
+        let made: std::collections::HashSet<_> =
+            made.into_iter().map(|thread| thread.join().expect("a path")).collect();
+        assert_eq!(made.len(), 16);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_worker_that_failed_shares_again_once_bytes_have_reached_it() {
+        let mut worker = Worker {
+            client: client(None).expect("a client"),
+            network: 0,
+            rate: 0,
+            failures: 1,
+        };
+        assert!(!worker.asker(true).may_split);
+        worker.rate = 1_000;
+        assert!(worker.asker(true).may_split);
+        assert!(!worker.asker(false).may_split);
     }
 
     fn full_speed(_: Ipv4Addr) -> f64 {
@@ -1500,6 +1558,108 @@ mod tests {
         let run = Run::over(&site, 1, "late-block", both(), None);
         assert!(run.finishes_within(8));
         run.assert_holds(&data);
+    }
+
+    // The slow network never goes silent: it sends 1 KiB at a time. The fast one halves
+    // its range before anyone knows its speed, which leaves it with under 128 KiB.
+    #[test]
+    fn a_dripping_network_never_holds_up_a_fast_one() {
+        let data = sample(MIB as usize / 2);
+        let site = site_in_pieces(
+            1024,
+            data.clone(),
+            |peer| if peer == OTHER { 1_200.0 } else { 437_000.0 },
+            |_| Reply::Part,
+        );
+        let started = Instant::now();
+        let run = Run::over(&site, 1, "drip", both(), None);
+        assert!(run.finishes_within(4));
+        let took = started.elapsed().as_secs_f64();
+        println!("with a dripping network {took:.2} s");
+        run.assert_holds(&data);
+    }
+
+    // Takes about 5.5 seconds. One network goes silent from 0.7 to 5 seconds, long enough
+    // for the other one to run out of work and take over the rest.
+    #[test]
+    fn a_network_that_was_frozen_gets_even_shares_again() {
+        let data = sample(26 * MIB as usize);
+        let started = Instant::now();
+        let silent = AtomicBool::new(false);
+        let site = site(
+            data.clone(),
+            move |peer| {
+                let now = started.elapsed().as_secs_f64();
+                // One piece takes all of the silence, and those after it queue behind it.
+                if peer == OTHER && now > 0.7 && !silent.swap(true, Ordering::SeqCst) {
+                    16384.0 / (5.0 - now)
+                } else {
+                    4_000_000.0
+                }
+            },
+            |_| Reply::Part,
+        );
+        let run = Run::over(&site, 1, "frozen", both(), None);
+        assert!(run.finishes_within(10));
+        let took = started.elapsed().as_secs_f64();
+        run.assert_holds(&data);
+        let plans = run.progress.plans();
+        let other: u64 = plans.iter().filter(|p| p.network == 1).map(|p| p.done).sum();
+        println!("with a frozen network {took:.2} s, which carried {other} bytes");
+        // It landed about 2.8 MB before the silence.
+        assert!(other > 4_500_000, "the frozen network carried {other} bytes");
+    }
+
+    /// How many handles this process has on files under this folder.
+    #[cfg(target_os = "linux")]
+    fn open_files(folder: &std::path::Path) -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("the handles")
+            .flatten()
+            .filter(|fd| std::fs::read_link(fd.path()).map_or(false, |to| to.starts_with(folder)))
+            .count()
+    }
+
+    // Takes about 4 seconds. The slow network's next piece comes after 16.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_finished_file_is_not_kept_open_by_a_stuck_stream() {
+        let data = sample(3 * MIB as usize);
+        let site = site(
+            data.clone(),
+            |peer| if peer == OTHER { 1024.0 } else { 1_100_000.0 },
+            |_| Reply::Part,
+        );
+        let run = Run::over(&site, 1, "stuck-open", both(), None);
+        assert!(run.finishes_within(8));
+        assert_eq!(open_files(&run.folder), 0);
+        run.assert_holds(&data);
+    }
+
+    #[test]
+    fn a_partial_file_of_another_length_is_not_continued() {
+        let data = sample(200_000);
+        let site = site(data.clone(), full_speed, |_| Reply::Part);
+        let resume = ResumePlan {
+            name: "file.bin".to_string(),
+            total: 200_000,
+            segments: vec![SegmentPlan {
+                start: 0,
+                end: 199_999,
+                done: 100_000,
+                network: 0,
+                unbounded: false,
+            }],
+        };
+        let folder = std::env::temp_dir().join(format!("pookye-test-{}-cut", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(folder.join("file.bin"), "cut short").expect("a file");
+        let run = Run::over(&site, 1, "cut", vec![None], Some(resume));
+        assert!(run.finishes_within(5));
+        assert_eq!(run.error(), None);
+        assert!(run.file() == b"cut short", "the file on disk was changed");
+        let fresh = std::fs::read(run.folder.join("file (1).bin")).expect("the new file");
+        assert!(fresh == data, "the file differs from its source");
     }
 
     // Takes about 5 seconds: a stream counts as stalled after 3.
