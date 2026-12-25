@@ -129,8 +129,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     }
 
     if change {
-        app.go(crate::Page::Settings);
-        close = true;
+        app.browse_folder();
     }
     if more {
         let url = app.url_input.trim().to_string();

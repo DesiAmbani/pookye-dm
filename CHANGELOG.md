@@ -16,6 +16,9 @@ project uses [Semantic Versioning](https://semver.org/).
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
+- **Converting files, offline** (the part that does the work, not on screen yet): video,
+  sound, pictures, PDFs, ebooks and text into other common formats. The original is never
+  changed and no existing file is replaced.
 
 ### Changed
 

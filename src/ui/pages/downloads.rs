@@ -49,8 +49,8 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 paste = true;
             }
-            // One gold button: while a card or the sheet is open, it has it.
-            let kind = if app.show_quick || app.show_add {
+            // One gold button: while something is open over the page, that has it.
+            let kind = if app.show_quick || app.show_add || app.convert.is_some() {
                 Pill::Quiet
             } else {
                 Pill::Primary
@@ -63,7 +63,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "Change", Pill::Quiet) {
-                    app.go(Page::Settings);
+                    app.browse_folder();
                 }
                 ui.label(
                     RichText::new(format!("{} streams per network", app.settings.connections))

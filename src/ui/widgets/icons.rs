@@ -15,6 +15,7 @@ pub(crate) enum Icon {
     Check,
     Alert,
     Folder,
+    Convert,
 }
 
 pub(crate) fn icon(painter: &egui::Painter, rect: Rect, kind: Icon, color: Color32) {
@@ -152,6 +153,14 @@ pub(crate) fn icon(painter: &egui::Painter, rect: Rect, kind: Icon, color: Color
                 ],
                 stroke,
             ));
+        }
+        // One arrow each way, for turning one thing into another.
+        Icon::Convert => {
+            for way in [1.0, -1.0] {
+                let at = |x: f32, y: f32| c + Vec2::new(x, y) * r * way;
+                painter.line_segment([at(-0.72, -0.36), at(0.72, -0.36)], stroke);
+                painter.line_segment([at(0.34, -0.74), at(0.72, -0.36)], stroke);
+            }
         }
     }
 }

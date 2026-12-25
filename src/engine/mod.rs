@@ -9,7 +9,9 @@
 //! system-wide speed cap applies to all connections.
 
 pub mod adapters;
+pub mod convert;
 mod download;
+mod epub;
 mod manager;
 mod resume;
 #[cfg(test)]

@@ -13,6 +13,7 @@ pub(crate) enum Action {
     Delete(u64),
     OpenFolder(u64),
     OpenFile(u64),
+    Convert(u64),
     CopyLink(String),
     PauseAll,
     ResumeAll,
@@ -22,8 +23,9 @@ pub(crate) enum Action {
     ClearList,
     ToggleDetails(u64),
     DownloadAgain(u64),
-    /// The four below name a past download by its place in the stored history.
+    /// The five below name a past download by its place in the stored history.
     OpenPast(usize),
+    ConvertPast(usize),
     ShowPast(usize),
     PastAgain(usize),
     RemovePast(usize),
@@ -67,6 +69,12 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::OpenFile(id) => {
             if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
                 open_file(&job.path());
+            }
+        }
+        Action::Convert(id) => {
+            if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
+                let file = job.path();
+                app.open_convert(file);
             }
         }
         Action::CopyLink(url) => {
@@ -115,6 +123,12 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::OpenPast(index) => {
             if let Some(entry) = app.settings.history.get(index) {
                 open_file(&entry.path());
+            }
+        }
+        Action::ConvertPast(index) => {
+            if let Some(entry) = app.settings.history.get(index) {
+                let file = entry.path();
+                app.open_convert(file);
             }
         }
         Action::ShowPast(index) => {

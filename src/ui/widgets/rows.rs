@@ -8,9 +8,10 @@
 //! state calls for, its folder, `···` with the rest, and the chevron.
 
 use super::prelude::*;
+use crate::engine::convert::targets;
 use super::{
     bars::{progress, segment, sparkline},
-    controls::{check, control, pill_sized, Pill},
+    controls::{check, control, pill, pill_sized, Pill},
     files::host_of,
     icons::{icon, Icon},
     surfaces::section_label,
@@ -265,8 +266,13 @@ pub(crate) fn past_row(
                     if pill_sized(ui, "Download again", Pill::Quiet, MAIN_W) {
                         action = Some(Action::PastAgain(index));
                     }
-                } else if pill_sized(ui, "Open", Pill::Quiet, MAIN_W) {
-                    action = Some(Action::OpenPast(index));
+                } else {
+                    if pill_sized(ui, "Open", Pill::Quiet, MAIN_W) {
+                        action = Some(Action::OpenPast(index));
+                    }
+                    if can_convert(&entry.file_name) && pill(ui, "Convert", Pill::Quiet) {
+                        action = Some(Action::ConvertPast(index));
+                    }
                 }
             },
         );
@@ -469,6 +475,10 @@ fn segment_strip(
     });
 }
 
+fn can_convert(name: &str) -> bool {
+    !targets(Path::new(name)).is_empty()
+}
+
 /// A job's buttons, from the right edge inwards: what every row has comes first,
 /// so it is at the same place in all of them, and the speed is left of them.
 fn row_actions(ui: &mut Ui, job: &Job, expanded: bool) -> Option<Action> {
@@ -492,6 +502,13 @@ fn row_actions(ui: &mut Ui, job: &Job, expanded: bool) -> Option<Action> {
     if pill_sized(ui, label, Pill::Quiet, MAIN_W) {
         action = Some(main);
     }
+    if job.status == Status::Completed
+        && !job.missing
+        && can_convert(&job.display_name())
+        && pill(ui, "Convert", Pill::Quiet)
+    {
+        action = Some(Action::Convert(job.id));
+    }
     if job.status == Status::Downloading {
         ui.add_space(8.0);
         ui.label(
@@ -504,7 +521,7 @@ fn row_actions(ui: &mut Ui, job: &Job, expanded: bool) -> Option<Action> {
 }
 
 /// One square icon button: quiet until the pointer or the keyboard is on it.
-fn icon_action(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
+pub(crate) fn icon_action(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_W), Sense::click());
     let hover = ui
         .ctx()
@@ -580,6 +597,13 @@ fn row_menu(ui: &mut Ui, job: &Job) -> Option<Action> {
     if job.status == Status::Completed && !job.missing && item(ui, "Open file") {
         action = Some(Action::OpenFile(job.id));
     }
+    if job.status == Status::Completed
+        && !job.missing
+        && can_convert(&job.display_name())
+        && item(ui, "Convert")
+    {
+        action = Some(Action::Convert(job.id));
+    }
     if matches!(job.status, Status::Failed | Status::Cancelled) && item(ui, "Try again") {
         action = Some(Action::Retry(job.id));
     }
@@ -610,6 +634,9 @@ fn past_menu(ui: &mut Ui, entry: &HistoryEntry, index: usize, gone: bool) -> Opt
     menu_style(ui);
     if !gone && item(ui, "Open file") {
         action = Some(Action::OpenPast(index));
+    }
+    if !gone && can_convert(&entry.file_name) && item(ui, "Convert") {
+        action = Some(Action::ConvertPast(index));
     }
     if item(ui, "Show in folder") {
         action = Some(Action::ShowPast(index));
@@ -750,7 +777,7 @@ fn chevron(ui: &mut Ui, expanded: bool) -> Response {
 }
 
 /// A rounded tile holding the file's extension, like an app icon.
-fn file_tile(ui: &Ui, rect: Rect, name: &str) {
+pub(crate) fn file_tile(ui: &Ui, rect: Rect, name: &str) {
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.chars().take(4).collect::<String>().to_uppercase())
