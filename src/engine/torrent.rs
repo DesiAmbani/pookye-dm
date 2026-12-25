@@ -20,7 +20,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
-use super::download::{is_plain_name, move_unique, move_unique_folder, set_error};
+use super::download::{
+    is_plain_name, move_unique, move_unique_folder, sanitize_name, set_error,
+};
 use super::tools::{command, kill, path as tool_path, Tool};
 use super::{Job, Limiter, Progress};
 
@@ -95,9 +97,11 @@ enum Value<'a> {
 }
 
 impl<'a> Value<'a> {
+    /// The last of a name that is given twice, as aria2 does: with another choice a
+    /// torrent could show one thing and download another.
     fn get(&self, key: &str) -> Option<&Value<'a>> {
         let Value::Dict(entries) = self else { return None };
-        entries.iter().find(|(name, _)| *name == key.as_bytes()).map(|(_, value)| value)
+        entries.iter().rev().find(|(name, _)| *name == key.as_bytes()).map(|(_, value)| value)
     }
 
     fn text(&self) -> Option<&'a [u8]> {
@@ -343,7 +347,9 @@ fn common_lines(binds: &[IpAddr]) -> Vec<String> {
         // Tests stay on this machine.
         lines.extend(["enable-dht=false", "bt-enable-lpd=false"].map(String::from));
     } else {
-        lines.extend(["enable-dht=true", "bt-enable-lpd=true"].map(String::from));
+        lines.push("enable-dht=true".to_string());
+        // The search on the local network goes out everywhere, whatever was chosen.
+        lines.push(format!("bt-enable-lpd={}", binds.is_empty()));
         // Where the search for people starts the first time; later the file knows more.
         lines.push("dht-entry-point=router.bittorrent.com:6881".to_string());
         lines.push(format!("dht-file-path={}", kept_folder().join("dht.dat").display()));
@@ -627,10 +633,12 @@ fn place(info: &TorrentInfo, dir: &Path, folder: &Path) -> Result<PathBuf, Strin
         .filter(|path| path.extension().map_or(true, |ending| ending != "aria2"))
         .find(|path| path.is_dir() == info.folder)
         .ok_or("aria2 saved nothing")?;
+    // Windows allows fewer characters than a torrent.
+    let name = sanitize_name(&info.name);
     if info.folder {
-        move_unique_folder(&made, folder, &info.name)
+        move_unique_folder(&made, folder, &name)
     } else {
-        move_unique(&made, folder, &info.name)
+        move_unique(&made, folder, &name)
     }
     .map_err(cannot_save)
 }
@@ -659,8 +667,12 @@ fn fetch(
         format!("rpc-secret={secret}"),
         format!("gid={gid}"),
     ]);
-    if info.folder && !job.choice.files.is_empty() {
-        lines.push(format!("select-file={}", picked(&job.choice.files)));
+    // Named one by one also when all are wanted, or it would keep the filler too.
+    let filler = info.files.last().is_some_and(|file| file.index != info.files.len());
+    if info.folder && (filler || !job.choice.files.is_empty()) {
+        let all: Vec<usize> = info.files.iter().map(|file| file.index).collect();
+        let chosen = if job.choice.files.is_empty() { &all } else { &job.choice.files };
+        lines.push(format!("select-file={}", picked(chosen)));
     }
     let mut limit = limiter.rate();
     lines.extend(limits(limit).map(|(name, value)| format!("{name}={value}")));
@@ -678,7 +690,14 @@ fn fetch(
             return Ok(false);
         }
         if aria2.ended() {
-            return Err("aria2 stopped by itself. Try again".to_string());
+            // It refuses to start on a network that is not there, which is how it should be.
+            return Err(if answered.is_none() && !job.binds.is_empty() {
+                "A network this torrent was started on isn't connected. Connect it, or add \
+                 the torrent again"
+            } else {
+                "aria2 stopped by itself. Try again"
+            }
+            .to_string());
         }
         let rate = limiter.rate();
         if rate != limit {

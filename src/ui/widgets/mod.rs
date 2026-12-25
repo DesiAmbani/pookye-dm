@@ -11,7 +11,7 @@ mod surfaces;
 
 pub(crate) use bars::{network_chart, progress, segment};
 pub(crate) use controls::{chip, field, pill, pill_sized, slider, text_link, Pill};
-pub(crate) use files::{host_of, open_file, show_in_folder};
+pub(crate) use files::{host_of, open_default_apps, open_file, show_in_folder};
 pub(crate) use icons::Icon;
 pub(crate) use navigation::{nav, switch};
 pub(crate) use rows::{download_row, file_tile, icon_action, past_row, status_colour, status_pill};

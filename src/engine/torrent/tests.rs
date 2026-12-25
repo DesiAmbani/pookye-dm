@@ -75,6 +75,24 @@ fn a_torrent_made_to_do_harm_is_refused() {
 }
 
 #[test]
+fn what_is_shown_is_what_aria2_takes() {
+    // Names given twice: aria2 goes by the last.
+    let mut data = torrent("http://t/a", "Nice", &[("movie.mkv", b"1"), ("b", b"2")]);
+    let at = data.windows(5).position(|part| part == b"infod").unwrap() + 5;
+    data.splice(at..at, *b"4:name4:Trap5:filesld6:lengthi2e4:pathl9:setup.exeeee");
+    let info = read_file(&data).unwrap();
+    assert_eq!((info.name.as_str(), info.files[0].path.as_str()), ("Nice", "movie.mkv"));
+
+    // Filler keeps its number but is not offered.
+    let filler = b"d6:lengthi1e4:pathl1:beee";
+    let mut data = torrent("http://t/a", "Nice", &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+    let at = data.windows(filler.len() - 1).position(|part| part == &filler[..filler.len() - 1]);
+    data.splice(at.unwrap() + 1..at.unwrap() + 1, *b"4:attr1:p");
+    let indexes: Vec<usize> = read_file(&data).unwrap().files.iter().map(|f| f.index).collect();
+    assert_eq!(indexes, [1, 3]);
+}
+
+#[test]
 fn broken_torrents_give_a_reason_and_never_a_panic() {
     let good = torrent("http://t/a", "ok", &[("a", b"1"), ("b", b"2")]);
     for end in 0..good.len() {
@@ -330,12 +348,14 @@ fn a_whole_torrent_arrives_beside_what_was_there() {
 fn only_ticked_files_are_kept() {
     let (a, b, c) = (sample(100_000), sample(90_000), sample(50_000));
     let files: [(&str, &[u8]); 3] = [("a.bin", &a), ("b.bin", &b), ("c.bin", &c)];
-    let Some(swarm) = swarm("ticked", "Some", &files, 0) else { return };
+    let Some(swarm) = swarm("ticked", "Some? *<x>*", &files, 0) else { return };
     let mut manager = Manager::new(2, 0);
     let id = swarm.add(&mut manager, vec![2]).unwrap();
     until(&mut manager, id, "ticked", |job| job.status == Status::Completed);
-    assert_eq!(names(&swarm.new().join("Some")), ["b.bin"]);
-    assert!(fs::read(swarm.new().join("Some/b.bin")).unwrap() == b);
+    // As a name that Windows allows.
+    assert_eq!(names(&swarm.new()), ["Some_ __x__"]);
+    assert_eq!(names(&swarm.new().join("Some_ __x__")), ["b.bin"]);
+    assert!(fs::read(swarm.new().join("Some_ __x__/b.bin")).unwrap() == b);
     assert_eq!(manager.jobs[0].progress.total(), 90_000);
 }
 

@@ -388,6 +388,8 @@ torrent. The app installs it on first use, checked against a fixed SHA-256 finge
   refused. So are torrents of the newer kind only (version 2).
 - Torrents don't start while a proxy is on: they can't go through it, and going around it
   would show your address.
+- With networks chosen, a torrent uses only those, and stops when they are gone. The names
+  of its trackers are still looked up by Windows, over whichever network it prefers.
 - Windows may ask once whether aria2 may use the network. Without that it still downloads,
   but fewer people can reach you.
 

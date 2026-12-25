@@ -485,7 +485,7 @@ impl App {
 
     /// Fetches a past download once more, into the folder it was in.
     pub(crate) fn download_again(&mut self, entry: store::HistoryEntry) {
-        if entry.url.ends_with(".torrent") && is_torrent_file(std::path::Path::new(&entry.url)) {
+        if is_torrent_file(std::path::Path::new(&entry.url)) {
             torrent::open(self, torrent::Source::File(PathBuf::from(entry.url)));
             return;
         }

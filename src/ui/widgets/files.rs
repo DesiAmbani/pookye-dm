@@ -4,7 +4,7 @@ use super::prelude::*;
 
 /// The site a download came from, for its row.
 pub(crate) fn host_of(url: &str) -> String {
-    if !url.contains("://") {
+    if url.starts_with("magnet:") || !url.contains("://") {
         return "Torrent".to_string();
     }
     let without_scheme = url.split("://").nth(1).unwrap_or(url);
@@ -75,6 +75,13 @@ fn shell_open(path: &Path) {
             }
         }
     });
+}
+
+/// Opens the page of Windows' settings where the person picks a program for each kind of
+/// file and link.
+pub(crate) fn open_default_apps() {
+    #[cfg(windows)]
+    shell_open(Path::new("ms-settings:defaultapps"));
 }
 
 pub(crate) fn show_in_folder(path: &Path) {

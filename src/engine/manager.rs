@@ -724,6 +724,7 @@ impl Manager {
     }
 
     pub fn clear_finished(&mut self) {
+        self.jobs.iter().filter(|job| job.status.is_finished()).for_each(Job::clear_away);
         self.jobs.retain(|job| !job.status.is_finished());
     }
 
@@ -734,7 +735,7 @@ impl Manager {
             }
         }
         if let Some(position) = self.jobs.iter().position(|j| j.id == id) {
-            self.jobs.remove(position);
+            self.jobs.remove(position).clear_away();
         }
     }
 
@@ -1095,6 +1096,17 @@ impl Job {
         }
         let name = self.name_slot.lock().ok()?.clone()?;
         Some(self.folder.join(name))
+    }
+
+    /// Removes the hidden work folder of a torrent that will not be finished: without a
+    /// row nothing points to it any more.
+    fn clear_away(&self) {
+        if self.status == Status::Completed {
+            return;
+        }
+        if let (Some(torrent), Some(path)) = (self.context.torrent.clone(), self.own_file()) {
+            thread::spawn(move || torrent::remove_made(&torrent, &path));
+        }
     }
 
     pub fn path(&self) -> PathBuf {
