@@ -130,7 +130,7 @@ with a queue, per-connection telemetry and a browser handoff.
 
 ## Build from source
 
-Requirements: Rust 1.75 or newer (`rustup`) and a C toolchain for the
+Requirements: Rust 1.88 or newer (`rustup`) and a C toolchain for the
 `windows-gnu` or `windows-msvc` target.
 
 ```bash

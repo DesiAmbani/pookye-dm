@@ -15,6 +15,29 @@ use super::{
     now_secs, Category, Limiter, Progress, RequestContext, ResumePlan, Segment, SegmentPlan, Status,
 };
 
+/// The mark of the web, as browsers write it: Windows then asks before it runs a
+/// downloaded program.
+const WEB_MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Marks the file a run has just finished as downloaded. Only NTFS keeps the mark,
+/// so failing to write it is not an error.
+fn mark_as_downloaded(folder: &Path, name: &Mutex<Option<String>>, progress: &Progress) {
+    let failed = progress.outcome.lock().map_or(true, |outcome| matches!(*outcome, Some(Err(_))));
+    if !cfg!(windows) || failed || progress.cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(name) = name.lock().ok().and_then(|name| name.clone()) else {
+        return;
+    };
+    // Writing the stream of a file that is gone would leave an empty file behind.
+    let path = folder.join(name);
+    if path.is_file() {
+        let mut stream = path.into_os_string();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, WEB_MARK);
+    }
+}
+
 pub struct Job {
     pub id: u64,
     pub url: String,
@@ -288,9 +311,10 @@ impl Manager {
         let requested = job.requested_name.clone();
         let resume = job.resume.take();
         let format = job.context.format.clone();
-        let handle = if is_video {
+        let marked = (folder.clone(), slot.clone(), progress.clone());
+        let run: Box<dyn FnOnce() + Send> = if is_video {
             // A video page has no byte map to carry on from; it fetches again.
-            thread::spawn(move || {
+            Box::new(move || {
                 video_supervisor(url, folder, requested, progress, slot, format)
             })
         } else {
@@ -300,7 +324,7 @@ impl Manager {
             let context = job.context.clone();
             let limiter = self.limiter.clone();
             let client = client.expect("client checked above");
-            thread::spawn(move || {
+            Box::new(move || {
                 supervisor(
                     client,
                     url,
@@ -317,7 +341,11 @@ impl Manager {
                 )
             })
         };
-        job.worker = Some(handle);
+        job.worker = Some(thread::spawn(move || {
+            run();
+            let (folder, name, progress) = marked;
+            mark_as_downloaded(&folder, &name, &progress);
+        }));
     }
 
     /// Starts queued downloads while there is room under the concurrency limit.
@@ -526,7 +554,10 @@ impl Manager {
                 job.history_at = Instant::now();
             }
 
+            // The worker marks the file after its last byte, so its end is waited for:
+            // nothing offers to open a file that has no mark yet.
             if job.progress.finished.load(Ordering::Relaxed)
+                && job.worker.as_ref().map_or(true, |worker| worker.is_finished())
                 && matches!(job.status, Status::Downloading | Status::Paused)
             {
                 job.status = match job.progress.outcome.lock().ok().and_then(|o| o.clone()) {
@@ -1004,5 +1035,45 @@ impl Job {
             return None;
         }
         Some((total - bytes) as f64 / self.speed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn the_mark_names_the_internet_zone() {
+        assert_eq!(WEB_MARK, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
+    #[test]
+    fn a_job_is_complete_only_once_its_worker_has_ended() {
+        let mut manager = Manager::new(1, 0);
+        manager.set_allowed(false);
+        let url = "http://127.0.0.1:9/file.exe".to_string();
+        let folder = std::env::temp_dir();
+        manager.add(url, None, &folder, 1, RequestContext::default()).unwrap();
+        let job = &mut manager.jobs[0];
+        job.status = Status::Downloading;
+        job.progress.finished.store(true, Ordering::Relaxed);
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        job.worker = Some(thread::spawn(move || {
+            let _ = ended.recv_timeout(Duration::from_secs(2));
+        }));
+        assert!(manager.tick().is_empty());
+        assert_eq!(manager.jobs[0].status, Status::Downloading);
+
+        end.send(()).unwrap();
+        for _ in 0..200 {
+            if !manager.tick().is_empty() {
+                assert_eq!(manager.jobs[0].status, Status::Completed);
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the job never completed");
     }
 }
