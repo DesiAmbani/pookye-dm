@@ -68,49 +68,6 @@ pub(crate) fn download_row(
                 }
                 ui.add_space(2.0);
                 file_tile(ui, &job.display_name(), 30.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    // QDM keeps the state beside the name, where the eye already
-                    // is, rather than at the far edge of the row. The name gives
-                    // way to the badge instead of pushing it out of the row.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let room = (ui.available_width() - status_width(ui, job.status) - 8.0).max(0.0);
-                        ui.scope(|ui| {
-                            ui.set_max_width(room);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(job.display_name())
-                                        .font(brand::medium(13.5))
-                                        .color(brand::INK),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(job.display_name());
-                        });
-                        status_badge(ui, job.status);
-                    });
-                    ui.label(
-                        RichText::new(if job.networks.len() > 1 {
-                            format!(
-                                "{} · {} · {} streams on {} networks",
-                                host_of(&job.url),
-                                job.category.label(),
-                                job.connections,
-                                job.networks.len()
-                            )
-                        } else {
-                            format!(
-                                "{} · {} · {} streams",
-                                host_of(&job.url),
-                                job.category.label(),
-                                job.connections
-                            )
-                        })
-                        .size(10.8)
-                        .color(brand::DIM),
-                    );
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(chosen) = row_actions(ui, job, reveal) {
                         action = Some(chosen);
@@ -131,6 +88,50 @@ pub(crate) fn download_row(
                                 .color(brand::ACCENT_BRIGHT),
                         );
                     }
+                    // Last, so a long name gives way to the buttons.
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // QDM keeps the state beside the name, where the eye already
+                        // is, rather than at the far edge of the row. The name gives
+                        // way to the badge instead of pushing it out of the row.
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let room = (ui.available_width() - status_width(ui, job.status) - 8.0).max(0.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(room);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(job.display_name())
+                                            .font(brand::medium(13.5))
+                                            .color(brand::INK),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(job.display_name());
+                            });
+                            status_badge(ui, job.status);
+                        });
+                        ui.label(
+                            RichText::new(if job.networks.len() > 1 {
+                                format!(
+                                    "{} · {} · {} streams on {} networks",
+                                    host_of(&job.url),
+                                    job.category.label(),
+                                    job.connections,
+                                    job.networks.len()
+                                )
+                            } else {
+                                format!(
+                                    "{} · {} · {} streams",
+                                    host_of(&job.url),
+                                    job.category.label(),
+                                    job.connections
+                                )
+                            })
+                            .size(10.8)
+                            .color(brand::DIM),
+                        );
+                    });
                 });
             });
 
