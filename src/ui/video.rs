@@ -470,6 +470,11 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         ctx.memory_mut(|memory| memory.set_modal_layer(area.layer()));
     }
 
+    // Enter is the gold button, unless a control holds the keyboard. Asked before
+    // drawing, because a field lets go of the keyboard on Enter.
+    let enter = ctx.input(|i| i.key_pressed(Key::Enter))
+        && ctx.memory(|memory| memory.focused().is_none() && !memory.any_popup_open());
+
     let answer = area
         .show(ctx, |ui| {
             ui.allocate_rect(space, Sense::click_and_drag());
@@ -492,6 +497,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         .inner;
 
     let close = match answer {
+        Answer::Stay if enter && window.sheet.is_some() && !window.needs_tools => window.start(app),
         Answer::Stay => false,
         Answer::Cancel => true,
         Answer::Download => window.start(app),
@@ -675,7 +681,7 @@ fn scroll(ui: &mut Ui, id: &str, most: f32, add: impl FnOnce(&mut Ui)) {
     let mut wide = ui.new_child(UiBuilder::new().max_rect(room));
     // Always visible: it is the only sign that there is more below.
     wide.spacing_mut().scroll.dormant_handle_opacity = 0.6;
-    let used = ScrollArea::vertical()
+    let content = ScrollArea::vertical()
         .id_salt(id)
         .max_height(most)
         .auto_shrink([false, true])
@@ -683,9 +689,9 @@ fn scroll(ui: &mut Ui, id: &str, most: f32, add: impl FnOnce(&mut Ui)) {
             ui.set_max_width(width);
             add(ui);
         })
-        .inner_rect
-        .height();
-    ui.allocate_space(Vec2::new(width, used));
+        .content_size
+        .y;
+    ui.allocate_space(Vec2::new(width, content.min(most)));
 }
 
 fn rule(ui: &mut Ui) {
@@ -793,7 +799,12 @@ fn choices(sheet: &mut Sheet, ui: &mut Ui) {
             .page
             .qualities
             .iter()
-            .map(|quality| (format!("{}p", quality.height), quality.note, size(quality.bytes)))
+            .map(|quality| {
+                let name = format!("{}p", quality.height);
+                // The engine's note for 1440p says the height again.
+                let note = quality.note.trim_start_matches(name.as_str()).trim_start();
+                (name, note, size(quality.bytes))
+            })
             .collect();
         rows_to_pick(ui, "video-qualities", &rows, &mut sheet.quality);
     }
@@ -937,6 +948,9 @@ fn bottom(
     let size = Vec2::new(ui.available_width(), ROW);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        // What a control that is off fades into. The theme's is see-through, and
+        // egui draws nothing at all then.
+        ui.visuals_mut().widgets.noninteractive.weak_bg_fill = brand::SURFACE;
         let button = ui.add_enabled_ui(blocked.is_none(), |ui| {
             if widgets::pill(ui, &sheet.button(), Pill::Primary) {
                 answer = Answer::Download;
@@ -962,11 +976,6 @@ fn bottom(
             }
         });
     });
-    // Enter is the gold button, unless a control holds the keyboard.
-    let free = ui.memory(|memory| memory.focused().is_none() && !memory.any_popup_open());
-    if free && blocked.is_none() && ui.input(|i| i.key_pressed(Key::Enter)) {
-        answer = Answer::Download;
-    }
     answer
 }
 
