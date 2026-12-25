@@ -6,9 +6,11 @@
 //! engine cannot honour yet are still stored, so toggling them later needs no
 //! migration.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::engine::{now_secs, Job};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct HistoryEntry {
@@ -16,6 +18,53 @@ pub struct HistoryEntry {
     pub file_name: String,
     pub bytes: u64,
     pub finished_at: u64,
+    /// Empty in files from earlier versions; `load` fills it in.
+    #[serde(default)]
+    pub folder: String,
+    /// Sent along when it is downloaded again. The browser's cookies are left
+    /// out on purpose: this file is kept for months.
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+impl HistoryEntry {
+    pub fn of(job: &Job) -> Self {
+        Self {
+            url: job.url.clone(),
+            file_name: job.display_name(),
+            bytes: job.progress.bytes(),
+            finished_at: job.finished_at.unwrap_or_else(now_secs),
+            folder: job.folder.to_string_lossy().to_string(),
+            referer: job.context.referer.clone(),
+            user_agent: job.context.user_agent.clone(),
+        }
+    }
+
+    /// Whether this is the entry written when `job` finished.
+    pub fn is(&self, job: &Job) -> bool {
+        job.finished_at == Some(self.finished_at) && job.url == self.url
+    }
+
+    pub fn path(&self) -> PathBuf {
+        Path::new(&self.folder).join(&self.file_name)
+    }
+}
+
+/// The past downloads the list has no row for and that hold `needle` in their
+/// name or link, as positions in the history. `needle` is lower case.
+pub fn past(history: &[HistoryEntry], jobs: &[Job], needle: &str) -> Vec<usize> {
+    history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry.file_name.to_lowercase().contains(needle)
+                || entry.url.to_lowercase().contains(needle)
+        })
+        .filter(|(_, entry)| !jobs.iter().any(|job| entry.is(job)))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// When downloads are allowed to run, in minutes since midnight.
@@ -181,7 +230,8 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// A local wall-clock label for a past moment, as a finished row shows it:
-/// `Today 20:14`, `Yesterday 18:02`, or `21 Nov 09:40` for anything older.
+/// `Today 20:14`, `Yesterday 18:02`, `21 Nov 09:40` for anything older, and the
+/// year instead of the time once that year is over.
 pub fn when_label(epoch: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -192,7 +242,7 @@ pub fn when_label(epoch: u64) -> String {
     }
     // The local clock's distance from UTC, from the same read that gives us the
     // date, so the label needs no timezone database.
-    let (_, minute, _, _, _) = local_parts();
+    let (_, minute, this_year, _, _) = local_parts();
     let mut offset = minute as i64 * 60 - (now % 86_400) as i64;
     if offset > 14 * 3600 {
         offset -= 86_400;
@@ -208,11 +258,13 @@ pub fn when_label(epoch: u64) -> String {
         1 => format!("Yesterday {time}"),
         n if n < 0 => time,
         _ => {
-            let (_, month, day) = civil_from_days(local.div_euclid(86_400));
-            format!(
-                "{day} {} {time}",
-                MONTHS[(month as usize).saturating_sub(1).min(11)]
-            )
+            let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+            let month = MONTHS[(month as usize).saturating_sub(1).min(11)];
+            if year == this_year as i64 {
+                format!("{day} {month} {time}")
+            } else {
+                format!("{day} {month} {year}")
+            }
         }
     }
 }
@@ -361,6 +413,16 @@ impl Settings {
         }
     }
 
+    /// Earlier versions did not keep a past download's folder. The one in use now
+    /// is the best guess, and a file that is not there says so on its row.
+    fn fill_history_folders(&mut self) {
+        for entry in &mut self.history {
+            if entry.folder.trim().is_empty() {
+                entry.folder = self.folder.clone();
+            }
+        }
+    }
+
     /// The proxy the engine should use: only when switched on and usable.
     pub fn active_proxy(&self) -> Option<String> {
         if !self.proxy_on {
@@ -409,6 +471,7 @@ pub fn load() -> Settings {
     settings.slow_mode_speed = settings.slow_mode_speed.clamp(64 * 1024, 100 * 1024 * 1024);
     settings.schedule.days.retain(|day| *day < 7);
     settings.history.truncate(40);
+    settings.fill_history_folders();
     settings
 }
 
@@ -425,6 +488,67 @@ pub fn save(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Manager, RequestContext};
+
+    /// Two jobs that never start, the second one marked as finished.
+    fn jobs() -> Manager {
+        let mut manager = Manager::new(1, 0);
+        manager.set_allowed(false);
+        for name in ["running.iso", "done.iso"] {
+            let context = RequestContext {
+                cookies: Some("session=secret".to_string()),
+                referer: Some("https://example.test/page".to_string()),
+                user_agent: Some("Browser/1".to_string()),
+                ..RequestContext::default()
+            };
+            manager
+                .add(
+                    format!("https://example.test/{name}"),
+                    None,
+                    Path::new("downloads"),
+                    1,
+                    context,
+                )
+                .unwrap();
+        }
+        manager.jobs[1].finished_at = Some(1_000);
+        manager
+    }
+
+    #[test]
+    fn a_past_download_keeps_what_it_needs_but_no_cookies() {
+        let entry = HistoryEntry::of(&jobs().jobs[1]);
+        assert_eq!(entry.path(), Path::new("downloads").join("done.iso"));
+        assert_eq!(entry.finished_at, 1_000);
+        assert_eq!(entry.referer.as_deref(), Some("https://example.test/page"));
+        assert_eq!(entry.user_agent.as_deref(), Some("Browser/1"));
+        let text = serde_json::to_string(&entry).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+    }
+
+    #[test]
+    fn a_download_is_listed_once_and_found_by_name_or_link() {
+        let manager = jobs();
+        let mut older = HistoryEntry::of(&manager.jobs[1]);
+        older.finished_at = 500;
+        older.file_name = "Report.pdf".to_string();
+        let history = [HistoryEntry::of(&manager.jobs[1]), older];
+        assert_eq!(past(&history, &manager.jobs, ""), [1]);
+        assert_eq!(past(&history, &[], ""), [0, 1]);
+        assert_eq!(past(&history, &[], "report"), [1]);
+        assert_eq!(past(&history, &[], "example.test"), [0, 1]);
+        assert!(past(&history, &[], "nothing").is_empty());
+    }
+
+    #[test]
+    fn a_history_from_an_earlier_version_still_loads() {
+        let text = r#"{"folder":"D:\\Downloads","history":[{"url":"https://example.test/a.zip",
+            "file_name":"a.zip","bytes":5,"finished_at":9}]}"#;
+        let mut settings: Settings = serde_json::from_str(text).unwrap();
+        settings.fill_history_folders();
+        assert_eq!(settings.history[0].folder, "D:\\Downloads");
+        assert_eq!(settings.history[0].referer, None);
+    }
 
     #[test]
     fn an_end_date_closes_the_window_after_that_day() {

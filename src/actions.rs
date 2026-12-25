@@ -1,7 +1,7 @@
 //! Every mutation the UI can request, applied after the page has been drawn.
 
 use crate::widgets::{open_file, show_in_folder};
-use crate::App;
+use crate::{store, App};
 
 pub(crate) enum Action {
     Toggle(u64),
@@ -21,6 +21,21 @@ pub(crate) enum Action {
     RemoveSelected,
     ClearList,
     ToggleDetails(u64),
+    DownloadAgain(u64),
+    /// The four below name a past download by its place in the stored history.
+    OpenPast(usize),
+    ShowPast(usize),
+    PastAgain(usize),
+    RemovePast(usize),
+}
+
+/// Drops the stored entry of a finished row that is taken off the list, so it
+/// does not come back as a past download.
+fn forget(app: &mut App, id: u64) {
+    if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
+        app.settings.history.retain(|entry| !entry.is(job));
+        app.dirty = true;
+    }
 }
 
 pub(crate) fn apply(app: &mut App, action: Action) {
@@ -35,10 +50,12 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::Cancel(id) => app.manager.cancel(id),
         Action::Retry(id) => app.manager.retry(id),
         Action::Remove(id) => {
+            forget(app, id);
             app.manager.remove(id);
             app.selected.remove(&id);
         }
         Action::Delete(id) => {
+            forget(app, id);
             app.manager.remove_with_file(id);
             app.selected.remove(&id);
         }
@@ -75,6 +92,7 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::RemoveSelected => {
             let ids: Vec<u64> = app.selected.iter().copied().collect();
             for id in ids {
+                forget(app, id);
                 app.manager.remove(id);
             }
             app.selected.clear();
@@ -86,6 +104,34 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::ToggleDetails(id) => {
             if !app.expanded.remove(&id) {
                 app.expanded.insert(id);
+            }
+        }
+        Action::DownloadAgain(id) => {
+            if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
+                let entry = store::HistoryEntry::of(job);
+                app.download_again(entry);
+            }
+        }
+        Action::OpenPast(index) => {
+            if let Some(entry) = app.settings.history.get(index) {
+                open_file(&entry.path());
+            }
+        }
+        Action::ShowPast(index) => {
+            if let Some(entry) = app.settings.history.get(index) {
+                show_in_folder(&entry.path());
+            }
+        }
+        Action::PastAgain(index) => {
+            if let Some(entry) = app.settings.history.get(index) {
+                let entry = entry.clone();
+                app.download_again(entry);
+            }
+        }
+        Action::RemovePast(index) => {
+            if index < app.settings.history.len() {
+                app.settings.history.remove(index);
+                app.dirty = true;
             }
         }
     }

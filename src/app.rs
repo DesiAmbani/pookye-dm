@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,10 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// Past downloads whose file is not in its folder any more.
+    pub(crate) gone: HashSet<PathBuf>,
+    gone_rx: Option<Receiver<HashSet<PathBuf>>>,
+    gone_at: Option<Instant>,
 }
 
 impl App {
@@ -187,6 +191,9 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            gone: HashSet::new(),
+            gone_rx: None,
+            gone_at: None,
         }
     }
 
@@ -223,6 +230,18 @@ impl App {
             }
         }
         (binds, labels)
+    }
+
+    /// One colour per network of this job, the same ones the sidebar's dots have.
+    pub(crate) fn network_colours(&self, job: &engine::Job) -> Vec<Color32> {
+        job.networks
+            .iter()
+            .enumerate()
+            .map(|(lane, name)| {
+                let place = self.adapters.iter().position(|a| a.label() == *name);
+                brand::network(place.unwrap_or(lane))
+            })
+            .collect()
     }
 
     /// Live speed carried by one network, across every running download.
@@ -362,6 +381,75 @@ impl App {
             .iter()
             .filter(|job| filter.holds(job.status))
             .count()
+            + if filter.holds(Status::Completed) {
+                store::past(&self.settings.history, &self.manager.jobs, "").len()
+            } else {
+                0
+            }
+    }
+
+    /// The past downloads this filter and search show, as positions in the history.
+    pub(crate) fn past_rows(&self) -> Vec<usize> {
+        if !self.filter.holds(Status::Completed) {
+            return Vec::new();
+        }
+        let needle = self.search.trim().to_lowercase();
+        store::past(&self.settings.history, &self.manager.jobs, &needle)
+    }
+
+    /// Fetches a past download once more, into the folder it was in.
+    pub(crate) fn download_again(&mut self, entry: store::HistoryEntry) {
+        // A video goes the way of a pasted link, which asks for the quality.
+        if engine::is_video_url(&entry.url) {
+            let typed = std::mem::replace(&mut self.url_input, entry.url);
+            self.start_pasted();
+            self.url_input = typed;
+            return;
+        }
+        let (binds, labels) = self.network_binds();
+        let context = engine::RequestContext {
+            referer: entry.referer,
+            user_agent: entry.user_agent,
+            ..Default::default()
+        };
+        match self.manager.add_bound(
+            entry.url,
+            Some(entry.file_name),
+            &PathBuf::from(entry.folder),
+            self.settings.connections,
+            binds,
+            labels,
+            context,
+        ) {
+            Ok(_) => self.notify("Added to the queue.", false),
+            Err(message) => self.notify(message, true),
+        }
+    }
+
+    /// Looks up which past downloads are gone, on a thread of its own: a folder
+    /// can be on a disk that sleeps or a share that is away.
+    fn poll_gone(&mut self) {
+        if let Some(rx) = &self.gone_rx {
+            match rx.try_recv() {
+                Ok(gone) => self.gone = gone,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.gone_rx = None;
+            self.gone_at = Some(Instant::now());
+        }
+        if self.page != Page::Downloads
+            || self.settings.history.is_empty()
+            || self.gone_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.settings.history.iter().map(|e| e.path()).collect();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(paths.into_iter().filter(|path| !path.exists()).collect());
+        });
+        self.gone_rx = Some(rx);
     }
 
     fn start_download(&mut self, url: String, name: Option<String>) -> bool {
@@ -581,18 +669,10 @@ impl eframe::App for App {
         let completed = self.manager.tick();
         let mut finished: Vec<String> = Vec::new();
         for job in completed {
-            let file_name = job.display_name();
-            let bytes = job.progress.bytes();
-            finished.push(file_name.clone());
-            self.settings.history.insert(
-                0,
-                store::HistoryEntry {
-                    url: job.url,
-                    file_name,
-                    bytes,
-                    finished_at: job.finished_at.unwrap_or_else(engine::now_secs),
-                },
-            );
+            finished.push(job.display_name());
+            self.settings
+                .history
+                .insert(0, store::HistoryEntry::of(&job));
             self.settings.history.truncate(40);
             self.dirty = true;
         }
@@ -705,6 +785,7 @@ impl eframe::App for App {
             self.open_quick(ctx);
         }
 
+        self.poll_gone();
         self.title_bar(ctx);
         self.status_bar(ctx);
         self.sidebar(ctx);
