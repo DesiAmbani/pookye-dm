@@ -4,6 +4,9 @@
 //! local API in `store`/`api`, and the interface under `ui` (pages, widgets and
 //! window shell). This file only declares them and starts the window.
 
+// Debug builds keep the console for their messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod actions;
 mod api;
 mod app;

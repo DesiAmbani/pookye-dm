@@ -24,6 +24,10 @@ arboard = { version = "3", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["x11"] }
 
+# The icon, name and version in the Windows program file.
+[build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
