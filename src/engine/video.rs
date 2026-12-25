@@ -23,6 +23,7 @@ use super::tools::{command, kill, path, Tool};
 use super::{now_secs, ProbeInfo, Progress};
 
 /// Everything the video window shows about a page.
+#[allow(dead_code)] // until the video window is merged
 #[derive(Clone, Debug, Default)]
 pub struct VideoPage {
     pub title: String,
@@ -595,7 +596,7 @@ fn youtube_parts(url: &str) -> (bool, bool) {
 }
 
 /// Reads a page. Blocking; runs on a worker thread. `stop` ends it within a second.
-#[allow(dead_code)] // the video window calls it
+#[allow(dead_code)] // until the video window is merged
 pub fn read_page(url: &str, proxy: Option<&str>, stop: &AtomicBool) -> Result<VideoPage, String> {
     let url = url.trim();
     let tools = find_tools().ok_or_else(|| INSTALL_HINT.to_string())?;
@@ -725,7 +726,7 @@ fn to_png(ffmpeg: &Path, picture: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// Bytes this choice will take, when known: the share of the length for a part.
-#[allow(dead_code)] // the video window calls it
+#[allow(dead_code)] // until the video window is merged
 pub fn estimate(page: &VideoPage, choice: &VideoChoice) -> Option<u64> {
     let bytes = match choice.audio {
         Some(AudioKind::M4a) => page.audio_bytes?,
