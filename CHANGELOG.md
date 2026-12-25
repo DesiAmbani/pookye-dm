@@ -18,6 +18,10 @@ project uses [Semantic Versioning](https://semver.org/).
 
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
+- `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
+  app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
+  `PATH`. Loose copies beside the app or in the folder it was started from are no longer
+  used.
 
 ### Fixed
 
