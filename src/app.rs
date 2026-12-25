@@ -116,6 +116,9 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// The video window, and the links that arrived while it was open.
+    pub(crate) video: Option<crate::ui::video::VideoWindow>,
+    pub(crate) video_waiting: Vec<(String, engine::RequestContext)>,
     /// The install that is running, or the one that failed last.
     pub(crate) installing: Option<Arc<engine::tools::Installing>>,
 }
@@ -189,6 +192,8 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            video: None,
+            video_waiting: Vec::new(),
             installing: None,
         }
     }
@@ -213,7 +218,7 @@ impl App {
 
     /// The networks a new download may spread over. Until the user leaves an
     /// adapter out there is no pin, and the default route carries the download.
-    fn network_binds(&self) -> (Vec<Option<std::net::IpAddr>>, Vec<String>) {
+    pub(crate) fn network_binds(&self) -> (Vec<Option<std::net::IpAddr>>, Vec<String>) {
         if self.settings.networks_off.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -325,26 +330,28 @@ impl App {
     /// window again, or leave for good.
     fn handle_tray(&mut self, ctx: &egui::Context) {
         match crate::tray::poll() {
-            Some(crate::tray::TrayEvent::Show) => {
-                let was_hidden = std::mem::take(&mut self.hidden);
-                if self.window.is_none() {
-                    self.window = crate::tray::AppWindow::find();
-                }
-                match self.window.as_ref() {
-                    Some(window) if was_hidden => window.restore(self.parked_at.take()),
-                    // Still on the desktop: raised where it is, not moved.
-                    Some(window) => window.come_forward(),
-                    None => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
-            }
+            Some(crate::tray::TrayEvent::Show) => self.come_forward(ctx),
             Some(crate::tray::TrayEvent::Quit) => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
+        }
+    }
+
+    fn come_forward(&mut self, ctx: &egui::Context) {
+        let was_hidden = std::mem::take(&mut self.hidden);
+        if self.window.is_none() {
+            self.window = crate::tray::AppWindow::find();
+        }
+        match self.window.as_ref() {
+            Some(window) if was_hidden => window.restore(self.parked_at.take()),
+            // Still on the desktop: raised where it is, not moved.
+            Some(window) => window.come_forward(),
+            None => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
     }
 
@@ -396,13 +403,10 @@ impl App {
             self.notify("Paste a link to a file first.", true);
             return;
         }
-        // A video page is not one file: open the sheet on it so a quality can
-        // be picked, rather than queueing whatever the site defaults to.
+        // A video page is not one file: what to take from it is chosen first,
+        // rather than queueing whatever the site defaults to.
         if engine::is_video_url(&url) {
-            self.open_add();
-            self.add.url = url;
-            self.check_link();
-            self.notify("Choose a quality, then start the download.", false);
+            self.open_video(url, engine::RequestContext::default());
             self.url_input.clear();
             return;
         }
@@ -427,10 +431,19 @@ impl App {
     }
 
     pub(crate) fn check_link(&mut self) {
+        let url = self.add.url.trim().to_string();
+        // The sheet is for files; a video goes on in its own window.
+        if engine::is_video_url(&url) {
+            self.show_add = false;
+            self.open_video(url, engine::RequestContext::default());
+            if let Some(video) = &mut self.video {
+                video.folder = self.add.folder.clone();
+            }
+            return;
+        }
         if self.add.checking {
             return;
         }
-        let url = self.add.url.trim().to_string();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             self.add.error =
                 Some("That isn't a web link. Links start with http:// or https://.".to_string());
@@ -445,7 +458,6 @@ impl App {
         self.add.rx = Some(rx);
         self.add.error = None;
         self.add.info = None;
-        self.add.format = None;
     }
 
     fn poll_probe(&mut self) {
@@ -510,8 +522,14 @@ impl App {
         self.notify("Link copied — press Start download.", false);
     }
 
-    fn pump_api(&mut self) {
+    fn pump_api(&mut self, ctx: &egui::Context) {
         for request in self.bridge.drain() {
+            if engine::is_video_url(&request.url) {
+                let context = request.context();
+                self.open_video(request.url, context);
+                self.come_forward(ctx);
+                continue;
+            }
             let folder = PathBuf::from(self.settings.folder.trim());
             let name = request.file_name();
             let context = request.context();
@@ -655,7 +673,7 @@ impl eframe::App for App {
         self.manager
             .set_allowed(self.settings.schedule.allows(weekday, minute));
 
-        self.pump_api();
+        self.pump_api(ctx);
         self.poll_clipboard();
         self.poll_probe();
 
@@ -698,13 +716,19 @@ impl eframe::App for App {
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             if self.show_quick {
                 self.show_quick = false;
+            } else if self.video.is_some() {
+                // With a list open, Escape closes only that.
+                if !ctx.memory(|memory| memory.any_popup_open()) {
+                    self.close_video();
+                }
             } else if self.show_add {
                 self.show_add = false;
             } else if !self.selected.is_empty() {
                 self.selected.clear();
             }
         }
-        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N)) {
+        let new = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N));
+        if new && self.video.is_none() {
             self.open_quick(ctx);
         }
 
@@ -726,6 +750,7 @@ impl eframe::App for App {
             .show(ctx, |ui| pages::draw(self, ui));
 
         dialog::draw(self, ctx);
+        crate::ui::video::draw(self, ctx);
         crate::ui::quick::draw(self, ctx);
         self.toast(ctx);
 

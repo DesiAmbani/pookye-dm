@@ -7,4 +7,5 @@ pub(crate) mod install;
 pub(crate) mod pages;
 pub(crate) mod quick;
 pub(crate) mod shell;
+pub(crate) mod video;
 pub(crate) mod widgets;

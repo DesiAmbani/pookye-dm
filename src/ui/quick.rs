@@ -2,8 +2,8 @@
 //!
 //! The sheet in `dialog` is for naming a file and picking networks. Most
 //! downloads are one link and one click, so the New download button opens this
-//! small card instead. A video link still falls through to the sheet, because
-//! it needs a quality before anything is queued.
+//! small card instead. A video link goes on to the video window, because it
+//! needs a quality before anything is queued.
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 

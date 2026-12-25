@@ -1,4 +1,4 @@
-//! The New download dialog: link, probe result, name, folder and streams.
+//! The New download dialog: link, probe result, name, folder and networks.
 //!
 //! Drawn as a frameless sheet over a dimmed backdrop so it reads like a panel
 //! over the window rather than a separate OS window.
@@ -22,8 +22,6 @@ pub(crate) struct ProbeForm {
     pub(crate) per_network: usize,
     /// One flag per adapter in `App::adapters`.
     pub(crate) networks: Vec<bool>,
-    /// The yt-dlp selector picked in the quality list; None means the best.
-    pub(crate) format: Option<String>,
     pub(crate) checking: bool,
     pub(crate) rx: Option<Receiver<Result<engine::ProbeInfo, String>>>,
     pub(crate) info: Option<engine::ProbeInfo>,
@@ -45,7 +43,6 @@ impl ProbeForm {
             folder: settings.folder.clone(),
             per_network: settings.connections,
             networks,
-            format: None,
             checking: false,
             rx: None,
             info: None,
@@ -195,8 +192,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                 } else {
                     "single stream only"
                 };
-                let media = if info.is_video { " · media stream" } else { "" };
-                (format!("{size} · {ranges}{media}"), brand::MUTED)
+                (format!("{size} · {ranges}"), brand::MUTED)
             } else {
                 (
                     "Size and streams show up once the link is checked.".to_string(),
@@ -204,40 +200,6 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                 )
             };
             ui.label(RichText::new(line).size(11.2).color(colour));
-
-            // A video page has no single file to fetch: the quality is chosen
-            // here, before the job is queued, instead of in a retry later.
-            let formats = app
-                .add
-                .info
-                .as_ref()
-                .map(|info| info.formats.clone())
-                .unwrap_or_default();
-            if !formats.is_empty() {
-                ui.add_space(10.0);
-                widgets::section_label(ui, "Quality");
-                ui.add_space(3.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (index, format) in formats.iter().enumerate() {
-                        let chosen = match &app.add.format {
-                            Some(id) => id == &format.id,
-                            None => index == 0,
-                        };
-                        if widgets::chip(ui, &format.label, chosen) {
-                            app.add.format = Some(format.id.clone());
-                        }
-                    }
-                });
-                let detail = formats
-                    .iter()
-                    .find(|format| Some(&format.id) == app.add.format.as_ref())
-                    .or_else(|| formats.first())
-                    .map(|format| format.detail.clone())
-                    .unwrap_or_default();
-                ui.add_space(3.0);
-                ui.label(RichText::new(detail).size(10.4).color(brand::DIM));
-            }
 
             ui.add_space(12.0);
             widgets::divider(ui);
@@ -385,6 +347,11 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         close = true;
     }
+    // Checking a video link closes this sheet and opens the video window.
+    if start.as_ref().is_some_and(|(url, _)| engine::is_video_url(url)) {
+        start = None;
+        check = true;
+    }
     if check {
         app.check_link();
     }
@@ -404,14 +371,9 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         } else {
             app.add.per_network
         };
-        let context = crate::engine::RequestContext {
-            format: app.add.format.clone(),
-            video: None,
-            ..Default::default()
-        };
         match app
             .manager
-            .add_bound(url, name, &folder, per, binds, labels, context)
+            .add_bound(url, name, &folder, per, binds, labels, engine::RequestContext::default())
         {
             Ok(_) => {
                 app.settings.folder = app.add.folder.clone();
