@@ -9,9 +9,8 @@ project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
-  connection open and reads only a trickle, about 128 KB a second, so resuming carries
-  on from the same byte. This lasts while the app is open and the site keeps the
-  connection.
+  connection open and reads only a trickle, about 128 KB a second, so resuming carries on from the same byte.
+  This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
 - **Converting files, offline** (the part that does the work, not on screen yet): video,

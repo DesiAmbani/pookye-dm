@@ -2,24 +2,33 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Margin};
 
 use crate::dialog::ProbeForm;
+use crate::engine::convert::{Conversion, Converter, Format, Programs, Quality, State};
+use crate::engine::tools::{self, Tool};
 use crate::engine::{self, Manager, Status};
 use crate::{api, brand, dialog, pages, store};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Downloads,
+    Convert,
     Speed,
     Networks,
     Games,
     Schedule,
     Settings,
     About,
+}
+
+/// What a chosen file or folder is for.
+enum Picking {
+    FileToConvert,
+    DownloadFolder,
 }
 
 /// The sidebar's list filters, matching the original's four tabs.
@@ -116,6 +125,17 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// The install that is running, or the one that failed last.
+    pub(crate) installing: Option<Arc<engine::tools::Installing>>,
+    converter: Converter,
+    /// This session's conversions, newest first.
+    pub(crate) conversions: Vec<Arc<Conversion>>,
+    /// Conversions whose end was already announced.
+    announced: HashSet<u64>,
+    /// The Convert panel, while it is open.
+    pub(crate) convert: Option<crate::ui::convert::Form>,
+    /// The Windows dialog that is open, and what its answer is for.
+    picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
 }
 
 impl App {
@@ -187,6 +207,12 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            installing: None,
+            converter: Converter::new(),
+            conversions: Vec::new(),
+            announced: HashSet::new(),
+            convert: None,
+            picking: None,
         }
     }
 
@@ -525,6 +551,105 @@ impl App {
         self.bridge.publish(self.manager.snapshot_json());
     }
 
+    /// Opens the Convert panel for this file.
+    pub(crate) fn open_convert(&mut self, file: PathBuf) {
+        // The reason an earlier install failed says nothing about this file.
+        if self.installing.as_ref().is_some_and(|install| install.result().is_some()) {
+            self.installing = None;
+        }
+        self.convert = Some(crate::ui::convert::Form::new(file));
+    }
+
+    pub(crate) fn start_conversion(&mut self, file: PathBuf, to: Format, quality: Quality) {
+        let programs = Programs {
+            ffmpeg: tools::path(Tool::Ffmpeg),
+            mutool: tools::path(Tool::Mupdf),
+        };
+        let conversion = self.converter.add(file, to, quality, programs);
+        self.conversions.insert(0, conversion);
+        self.go(Page::Convert);
+    }
+
+    /// How many conversions run or wait.
+    pub(crate) fn converting(&self) -> usize {
+        self.conversions
+            .iter()
+            .filter(|one| matches!(one.state(), State::Waiting | State::Running(_)))
+            .count()
+    }
+
+    /// Announces each conversion once, when it ends.
+    fn poll_conversions(&mut self) {
+        for index in 0..self.conversions.len() {
+            let one = &self.conversions[index];
+            if self.announced.contains(&one.id) {
+                continue;
+            }
+            let name = crate::ui::convert::file_name(&one.source);
+            let (title, card, line, bad) = match one.state() {
+                State::Waiting | State::Running(_) => continue,
+                State::Stopped => {
+                    self.announced.insert(one.id);
+                    continue;
+                }
+                State::Done(result) => {
+                    let result = crate::ui::convert::file_name(&result);
+                    let line = format!("{result} is ready.");
+                    ("Conversion complete", result, line, false)
+                }
+                State::Failed(reason) => {
+                    let line = format!("{name} wasn't converted. {reason}.");
+                    ("Conversion failed", name, line, true)
+                }
+            };
+            self.announced.insert(one.id);
+            self.notify(line, bad);
+            if self.hidden {
+                self.notifier.show(title, &card, bad);
+            }
+        }
+    }
+
+    /// Asks for a file to convert.
+    pub(crate) fn browse_file(&mut self) {
+        self.pick(Picking::FileToConvert);
+    }
+
+    /// Asks where downloads should go.
+    pub(crate) fn browse_folder(&mut self) {
+        self.pick(Picking::DownloadFolder);
+    }
+
+    fn pick(&mut self, what: Picking) {
+        if self.picking.is_some() {
+            return;
+        }
+        let owner = self.window.as_ref().map_or(0, |window| window.handle());
+        let start = PathBuf::from(self.settings.folder.trim());
+        let answer = match what {
+            Picking::FileToConvert => crate::picker::pick_file(owner, &start),
+            Picking::DownloadFolder => crate::picker::pick_folder(owner, &start),
+        };
+        self.picking = Some((what, answer));
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((what, answer)) = &self.picking else { return };
+        let chosen = match answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            answer => answer.ok().flatten(),
+        };
+        match (what, chosen) {
+            (Picking::FileToConvert, Some(file)) => self.open_convert(file),
+            (Picking::DownloadFolder, Some(folder)) => {
+                self.settings.folder = folder.display().to_string();
+                self.dirty = true;
+            }
+            (_, None) => {}
+        }
+        self.picking = None;
+    }
+
     pub(crate) fn filtered_rows(&self) -> Vec<u64> {
         let needle = self.search.trim().to_lowercase();
         let mut rows: Vec<u64> = self
@@ -655,6 +780,8 @@ impl eframe::App for App {
         self.pump_api();
         self.poll_clipboard();
         self.poll_probe();
+        self.poll_conversions();
+        self.poll_picker();
 
         // The whole machine's traffic, each direction on its own, so the
         // headline reads like a network monitor even while Pookye is idle.
@@ -693,7 +820,9 @@ impl eframe::App for App {
         }
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if self.show_quick {
+            if self.convert.is_some() {
+                self.convert = None;
+            } else if self.show_quick {
                 self.show_quick = false;
             } else if self.show_add {
                 self.show_add = false;
@@ -724,6 +853,7 @@ impl eframe::App for App {
 
         dialog::draw(self, ctx);
         crate::ui::quick::draw(self, ctx);
+        crate::ui::convert::draw(self, ctx);
         self.toast(ctx);
 
 
@@ -741,5 +871,19 @@ impl eframe::App for App {
         // An empty queue clears the file, so a clean exit leaves nothing to
         // resume and the next launch starts with a blank list.
         self.manager.save_queue();
+        // Stopped conversions remove what they had written so far, on their own thread.
+        for one in &self.conversions {
+            one.stop();
+        }
+        if let Some(install) = &self.installing {
+            install.stop();
+        }
+        let asked = Instant::now();
+        while (self.converting() > 0
+            || self.installing.as_ref().is_some_and(|install| install.result().is_none()))
+            && asked.elapsed() < Duration::from_secs(3)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

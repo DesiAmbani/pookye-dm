@@ -34,7 +34,7 @@ const UNPACK_LIMIT: Duration = Duration::from_secs(600);
 /// How long something that holds a new file is waited for.
 const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
-// Deno is first asked for by the YouTube window and MuPDF by the converter (task 2).
+// Deno is first asked for by the YouTube window.
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -172,7 +172,7 @@ fn look(
 }
 
 /// First line the program prints about its version, or None when it does not run.
-#[allow(dead_code)] // The converter's window (task 4) shows it.
+#[allow(dead_code)] // The Settings page shows it.
 pub fn version(tool: Tool) -> Option<String> {
     version_of(tool, &path(tool)?, &AtomicBool::new(false))
 }
@@ -277,7 +277,6 @@ struct State {
     result: Option<Result<(), String>>,
 }
 
-#[allow(dead_code)] // The converter's window (task 4) shows these.
 impl Installing {
     /// The one being fetched now.
     pub fn tool(&self) -> Option<Tool> {
@@ -315,7 +314,6 @@ impl Installing {
 }
 
 /// Installs the given tools one after the other on its own thread.
-#[allow(dead_code)] // The converter's window (task 4) starts it.
 pub fn install(tools: &[Tool], proxy: Option<String>) -> Arc<Installing> {
     let jobs = tools.iter().map(|tool| (*tool, source(*tool))).collect();
     install_into(own_folder(), jobs, proxy, true)
