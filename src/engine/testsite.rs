@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,6 +34,26 @@ pub(crate) enum Reply {
     PartFrom(u64),
     /// This HTTP status and no body.
     Refuse(u16),
+    /// The range or the file, with whatever goes wrong on the way.
+    Rough(Rough),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rough {
+    /// The whole file, whatever was asked for.
+    pub whole: bool,
+    /// Says how long the file is.
+    pub sized: bool,
+    /// Announces and sends at most this many bytes of a range.
+    pub most: u64,
+    /// Closes the connection after this many bytes.
+    pub cut: u64,
+    /// After this many bytes nothing comes for this long.
+    pub silence: (u64, Duration),
+    /// Bytes per second before the silence and after it.
+    pub rates: (f64, f64),
+    /// Closes the connection after a complete answer, without a word.
+    pub close: bool,
 }
 
 pub(crate) struct Site {
@@ -41,6 +61,16 @@ pub(crate) struct Site {
     pub hits: Arc<AtomicUsize>,
     /// Body bytes handed to the network so far.
     pub sent: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // Wakes the listener, so it sees that and lets go of the data.
+        let address = self.url.trim_start_matches("http://").trim_end_matches("/file.bin");
+        let _ = TcpStream::connect(address);
+    }
 }
 
 struct Shared<F> {
@@ -57,7 +87,7 @@ struct Shared<F> {
 }
 
 /// Serves `data` on a free loopback port, one thread per connection, until the
-/// test process ends. `rate` is bytes per second for one peer address, shared by
+/// `Site` goes away. `rate` is bytes per second for one peer address, shared by
 /// all its connections.
 pub(crate) fn site(
     data: Vec<u8>,
@@ -88,14 +118,19 @@ pub(crate) fn site_in_pieces(
         serving: AtomicUsize::new(0),
         next: Mutex::new(HashMap::new()),
     });
+    let closed = Arc::new(AtomicBool::new(false));
+    let site = Site { url, hits, sent, closed: closed.clone() };
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            if closed.load(Ordering::SeqCst) {
+                return;
+            }
             let shared = shared.clone();
             // An error here is the client hanging up, which tests do on purpose.
             thread::spawn(move || shared.serve(stream));
         }
     });
-    Site { url, hits, sent }
+    site
 }
 
 impl<F: Fn(&Ask) -> Reply> Shared<F> {
@@ -140,6 +175,9 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
     /// Sends one answer; false when the connection has to close after it.
     fn answer(&self, stream: &mut TcpStream, ask: &Ask) -> io::Result<bool> {
         let reply = (self.reply)(ask);
+        if let Reply::Rough(rough) = reply {
+            return self.answer_roughly(stream, ask, &rough);
+        }
         let chunked = matches!(reply, Reply::Chunked(_) | Reply::ChunkedCut(_));
         let data = match &reply {
             Reply::Chunked(body) => body,
@@ -156,6 +194,7 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
             Reply::WholeOf(len) => (200, 0, len, len),
             Reply::PartFrom(from) => (206, from, end, end),
             Reply::Refuse(status) => (status, 0, 0, 0),
+            Reply::Rough(_) => unreachable!("answered above"),
         };
         let mut head = format!("HTTP/1.1 {status} Test\r\nAccept-Ranges: bytes\r\n");
         if chunked {
@@ -183,6 +222,71 @@ impl<F: Fn(&Ask) -> Reply> Shared<F> {
             stream.write_all(b"0\r\n\r\n")?;
         }
         Ok(stop == to)
+    }
+
+    fn answer_roughly(
+        &self,
+        stream: &mut TcpStream,
+        ask: &Ask,
+        rough: &Rough,
+    ) -> io::Result<bool> {
+        let len = self.data.len() as u64;
+        let (status, from, to) = match ask.range {
+            Some((from, _)) if !rough.whole && from >= len => (416, 0, 0),
+            Some((from, last)) if !rough.whole => {
+                let end = last.map_or(len, |last| (last + 1).min(len));
+                (206, from, end.min(from.saturating_add(rough.most)))
+            }
+            _ => (200, 0, len),
+        };
+        let size = if rough.sized { len.to_string() } else { "*".to_string() };
+        let chunked = status == 200 && !rough.sized;
+        let mut head = format!("HTTP/1.1 {status} Test\r\n");
+        if chunked {
+            head.push_str("Transfer-Encoding: chunked\r\n");
+        } else {
+            head.push_str(&format!("Content-Length: {}\r\n", to - from));
+        }
+        match status {
+            206 => head.push_str(&format!("Content-Range: bytes {from}-{}/{size}\r\n", to - 1)),
+            416 => head.push_str(&format!("Content-Range: bytes */{len}\r\n")),
+            _ => {}
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+
+        let stop = to.min(from.saturating_add(rough.cut));
+        let quiet = from.saturating_add(rough.silence.0);
+        let mut pos = from;
+        while pos < stop {
+            if pos == quiet {
+                thread::sleep(rough.silence.1);
+            }
+            let (edge, rate) = if pos < quiet {
+                (stop.min(quiet), rough.rates.0)
+            } else {
+                (stop, rough.rates.1)
+            };
+            let next = edge.min(pos + 16 * 1024);
+            thread::sleep(Duration::from_secs_f64((next - pos) as f64 / rate));
+            let piece = &self.data[pos as usize..next as usize];
+            if chunked {
+                write!(stream, "{:x}\r\n", piece.len())?;
+            }
+            stream.write_all(piece)?;
+            if chunked {
+                stream.write_all(b"\r\n")?;
+            }
+            self.sent.fetch_add(piece.len() as u64, Ordering::SeqCst);
+            pos = next;
+        }
+        if stop < to || (rough.cut == 0 && chunked) {
+            return Ok(false);
+        }
+        if chunked {
+            stream.write_all(b"0\r\n\r\n")?;
+        }
+        Ok(!rough.close)
     }
 
     fn wait_turn(&self, peer: Ipv4Addr, bytes: usize) {

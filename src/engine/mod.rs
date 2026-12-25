@@ -17,6 +17,8 @@ mod manager;
 mod resume;
 mod share;
 #[cfg(test)]
+mod stress;
+#[cfg(test)]
 pub(crate) mod testsite;
 pub mod tools;
 mod video;
