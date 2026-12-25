@@ -44,7 +44,6 @@ const CONTAINER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
 
 /// Writes the book to `out`, a temporary name of the caller's. Nothing is left there on failure.
-#[allow(dead_code)] // Task 4 of the converter plan calls it.
 pub(crate) fn from_pdf(
     mutool: &Path,
     pdf: &Path,

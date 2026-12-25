@@ -118,8 +118,6 @@ fn kind(file: &Path) -> Option<Kind> {
     })
 }
 
-// The Convert page (Task 4) is the first to use what is marked `dead_code` here.
-#[allow(dead_code)]
 impl Format {
     pub fn label(self) -> &'static str {
         match self {
@@ -203,7 +201,6 @@ impl Format {
 
 /// What this file can become, by its extension, in the order shown. Empty when
 /// it can't be converted.
-#[allow(dead_code)]
 pub fn targets(file: &Path) -> Vec<(Group, Vec<Format>)> {
     use Format::*;
     let sounds = (Group::Audio, vec![Mp3, M4a, Wav, Flac, Ogg, Opus]);
@@ -232,7 +229,6 @@ fn mutool_reads(picture: &Path) -> bool {
 }
 
 /// The engines one conversion needs.
-#[allow(dead_code)]
 pub fn needs(file: &Path, to: Format) -> Vec<Engine> {
     match (kind(file), to) {
         (None, _) => Vec::new(),
@@ -248,13 +244,11 @@ impl Conversion {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[allow(dead_code)]
-    pub fn state(&self) -> State {
+        pub fn state(&self) -> State {
         self.lock().clone()
     }
 
-    #[allow(dead_code)]
-    pub fn stop(&self) {
+        pub fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
         let mut state = self.lock();
         if *state == State::Waiting {
@@ -271,7 +265,6 @@ pub struct Converter {
     queue: mpsc::Sender<(Arc<Conversion>, Programs)>,
 }
 
-#[allow(dead_code)]
 impl Converter {
     pub fn new() -> Self {
         let (queue, waiting) = mpsc::channel::<(Arc<Conversion>, Programs)>();
@@ -460,7 +453,13 @@ impl Job<'_> {
                 self.copy_source()?;
                 self.picture("source", to, &out)?;
             }
-            (Some(Kind::Pdf), Format::Epub) => return Err("Not available yet".to_string()),
+            (Some(Kind::Pdf), Format::Epub) => {
+                let mutool = self.programs.mutool.as_ref().ok_or("This needs MuPDF")?;
+                let title = self.source.file_stem().unwrap_or_default().to_string_lossy();
+                let progress = |part: f32| self.progress(part.into());
+                let stop = &self.conversion.stopping;
+                epub::from_pdf(mutool, self.source, &self.dir.join(&out), &title, stop, &progress)?;
+            }
             (Some(Kind::Pdf), Format::Txt) => {
                 let pages = self.pages()?;
                 self.text(&out, Some(pages))?;
@@ -1065,7 +1064,7 @@ mod tests {
             Avif => at(4, b"ftypavif"),
             Pdf => at(0, b"%PDF-"),
             Txt => has(b"Pookye page"),
-            Epub => false,
+            Epub => at(0, b"PK\x03\x04") && has(b"application/epub+zip"),
         };
         assert!(right, "{} is not {format:?}: {:?}", file.display(), String::from_utf8_lossy(head));
         assert_eq!(file.extension().unwrap().to_str().unwrap(), format.extension());
@@ -1075,10 +1074,6 @@ mod tests {
     fn converts_to_everything(source: &Path, expected: usize) {
         let mut made = 0;
         for to in targets(source).into_iter().flat_map(|(_, formats)| formats) {
-            if to == Epub {
-                assert_eq!(convert(source, to, Quality::Balanced), State::Failed("Not available yet".into()));
-                continue;
-            }
             assert_is(&done(source, to), to);
             made += 1;
         }

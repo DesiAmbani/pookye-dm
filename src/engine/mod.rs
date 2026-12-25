@@ -9,7 +9,7 @@
 //! system-wide speed cap applies to all connections.
 
 pub mod adapters;
-mod convert;
+pub mod convert;
 mod download;
 mod epub;
 mod manager;
@@ -20,8 +20,6 @@ pub mod tools;
 mod video;
 
 pub use adapters::Adapter;
-#[allow(unused_imports)] // First used by the Convert page (Task 4).
-pub use convert::{needs, targets, Conversion, Converter, Engine, Format, Group, Programs, Quality, State};
 pub use download::{proxy_is_valid, ProbeInfo};
 pub use manager::{Job, Manager};
 pub use video::{find_tools, is_video_url, INSTALL_HINT};
