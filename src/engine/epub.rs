@@ -119,17 +119,15 @@ fn write_book(
         })?;
     }
     let mut blocks = reader.blocks;
-    find_headings(&mut blocks);
-    // Twice, because the title and the page number can stand at the same end of the page.
-    drop_running_lines(&mut blocks, pages);
-    drop_running_lines(&mut blocks, pages);
-    let blocks = join_paragraphs(blocks);
     if !blocks
         .iter()
         .any(|block| matches!(block.kind, Kind::Text { .. }))
     {
         return Err(NO_TEXT.to_string());
     }
+    find_headings(&mut blocks);
+    drop_running_lines(&mut blocks, pages);
+    let blocks = join_paragraphs(blocks);
     write_text(&mut zip, &blocks, title, &language)?;
     zip.finish()
 }
@@ -481,7 +479,12 @@ fn find_headings(blocks: &mut [Block]) {
     for block in blocks {
         if let Kind::Text { rank, runs } = &mut block.kind {
             let text = plain(runs);
+            let mut letters = text.chars().filter(|c| c.is_alphanumeric());
+            // A paragraph can open with one big letter; only a roman numeral is a title.
+            let drop_cap = matches!((letters.next(), letters.next()), (Some(c), None)
+                if c.is_alphabetic() && !matches!(c, 'I' | 'V' | 'X'));
             if *rank >= body
+                || drop_cap
                 || text.chars().count() > LONGEST_HEADING
                 || !text.contains(char::is_alphanumeric)
             {
@@ -491,104 +494,119 @@ fn find_headings(blocks: &mut [Block]) {
     }
 }
 
-/// Splits a page number off either end of a line: the text without it, and how
-/// far the number is from the page it stands on. Pages of a book share that distance.
-fn page_number(line: &str, page: usize) -> Option<(String, i64)> {
-    let digit = |c: char| match c {
-        '০'..='৯' => Some(c as i64 - '০' as i64),
-        _ => c.to_digit(10).map(i64::from),
-    };
-    let line = line.trim_matches(|c: char| !c.is_alphanumeric());
-    let is_digit = |c: char| digit(c).is_some();
-    let before = line.trim_end_matches(is_digit);
-    let after = line.trim_start_matches(is_digit);
-    let (text, digits) = if before.len() < line.len() {
-        (before, &line[before.len()..])
-    } else {
-        (after, &line[..line.len() - after.len()])
-    };
-    // The outer end is a letter or digit since the trim, so this looks at the end next to the number.
-    let stands_alone =
-        !text.starts_with(char::is_alphanumeric) || !text.ends_with(char::is_alphanumeric);
-    if !(1..=5).contains(&digits.chars().count()) || !(text.is_empty() || stands_alone) {
+/// The number on a line that holds nothing else, alone or as `- 12 -`.
+fn page_number(line: &str) -> Option<i64> {
+    let dash = ['-', '\u{2010}', '–', '—'];
+    let line = line.trim();
+    let inner = line
+        .strip_prefix(dash)
+        .and_then(|rest| rest.strip_suffix(dash));
+    let digits = inner.unwrap_or(line).trim();
+    if !(1..=5).contains(&digits.chars().count()) {
         return None;
     }
-    let number = digits
-        .chars()
-        .filter_map(digit)
-        .fold(0, |all, digit| all * 10 + digit);
-    Some((text.trim().to_string(), number - page as i64))
+    digits.chars().try_fold(0, |number, c| {
+        let digit = match c {
+            '০'..='৯' => c as i64 - '০' as i64,
+            _ => c.to_digit(10)? as i64,
+        };
+        Some(number * 10 + digit)
+    })
 }
 
-/// Drops page numbers and running titles from the first and last line of every page.
+/// Drops page numbers and running titles: at most one of each from either end of
+/// a page. Losing a real line is worse than keeping a header, so in doubt it stays.
 fn drop_running_lines(blocks: &mut Vec<Block>, pages: usize) {
+    /// The outermost line left at one end of a page.
     struct Line {
+        page: usize,
         block: usize,
-        first: bool,
-        heading: bool,
-        same: (u8, String),
-        numbered: Option<(String, i64)>,
+        rank: u8,
+        text: String,
+        /// How far a lone number is from the page it stands on.
+        distance: Option<i64>,
     }
-    let mut ends: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
-    for (index, block) in blocks.iter().enumerate() {
-        if let Kind::Text { .. } = block.kind {
-            ends.entry(block.page).or_insert((index, index)).1 = index;
-        }
-    }
-    let mut lines = Vec::new();
-    for (page, (first, last)) in ends {
-        for index in BTreeSet::from([first, last]) {
-            let Some(Block {
-                kind: Kind::Text { rank, runs },
-                ..
-            }) = blocks.get(index)
-            else {
-                continue;
-            };
-            let text = plain(runs);
-            if text.chars().count() <= LONGEST_RUNNING_LINE {
-                lines.push(Line {
-                    block: index,
-                    first: index == first,
-                    heading: *rank < BODY,
-                    numbered: page_number(&text, page),
-                    same: (*rank, text),
-                });
-            }
-        }
-    }
-    let (mut same, mut numbered) = (HashMap::new(), HashMap::new());
-    for line in &lines {
-        *same.entry(&line.same).or_insert(0) += 1;
-        if let Some(key) = &line.numbered {
-            *numbered.entry(key).or_insert(0) += 1;
-        }
-    }
-    let on_most_pages = |count: usize| pages >= 6 && count * 2 > pages;
-    let running = |line: &Line| {
-        if on_most_pages(same[&line.same]) {
-            return true;
-        }
-        let Some(key) = &line.numbered else {
-            return false;
-        };
-        let count = numbered[key];
-        if !key.0.is_empty() {
-            // "Chapter 3" on page 3 of a book with one-page chapters is no running title.
-            return !line.heading && on_most_pages(count);
-        }
-        // Only a number. A big one at the top can be a chapter's, and one that fits
-        // neither its page nor another page's number belongs to the text.
-        if line.heading && line.first {
-            return on_most_pages(count);
-        }
-        key.1 == 0 || count > 1
-    };
-    let dropped: HashSet<usize> = lines
+    let texts: Vec<(usize, usize)> = blocks
         .iter()
-        .filter(|line| running(line))
-        .map(|line| line.block)
+        .enumerate()
+        .filter(|(_, block)| matches!(block.kind, Kind::Text { .. }))
+        .map(|(index, block)| (block.page, index))
         .collect();
+    let mut tops = BTreeMap::new();
+    for (page, index) in &texts {
+        tops.entry(*page).or_insert(*index);
+    }
+    let mut dropped = HashSet::new();
+    for top in [true, false] {
+        // Whether the first pass dropped a number, for each page where it dropped something.
+        let mut first_pass: Option<HashMap<usize, bool>> = None;
+        for _ in 0..2 {
+            let mut ends = BTreeMap::new();
+            for (page, index) in texts.iter().filter(|(_, index)| !dropped.contains(index)) {
+                if top {
+                    ends.entry(*page).or_insert(*index);
+                } else {
+                    ends.insert(*page, *index);
+                }
+            }
+            let mut lines = Vec::new();
+            for (page, block) in ends {
+                let Some(Kind::Text { rank, runs }) = blocks.get(block).map(|block| &block.kind)
+                else {
+                    continue;
+                };
+                let text = plain(runs);
+                // A big number at the top of a page can be a chapter's.
+                let chapter = *rank < BODY && tops.get(&page) == Some(&block);
+                let distance = page_number(&text)
+                    .filter(|_| !chapter)
+                    .map(|number| number - page as i64);
+                // After a number only a title may go, and the other way round.
+                let allowed = first_pass
+                    .as_ref()
+                    .map_or(true, |went| went.get(&page) == Some(&distance.is_none()));
+                if allowed && text.chars().count() <= LONGEST_RUNNING_LINE {
+                    lines.push(Line {
+                        page,
+                        block,
+                        rank: *rank,
+                        text,
+                        distance,
+                    });
+                }
+            }
+            let (mut titles, mut distances, mut numbers) = (HashMap::new(), HashMap::new(), 0);
+            for line in &lines {
+                if let Some(distance) = line.distance {
+                    *distances.entry(distance).or_insert(0) += 1;
+                    numbers += 1;
+                } else {
+                    *titles.entry((line.rank, &line.text)).or_insert(0) += 1;
+                }
+            }
+            let went = lines
+                .iter()
+                .filter(|line| match line.distance {
+                    Some(distance) => {
+                        let count = distances[&distance];
+                        // Years, one to a page, follow the pages too: 1901, 1902.
+                        count >= 3
+                            && count * 2 > numbers
+                            && (distance == 0 || (pages >= 6 && distance.abs() < 1000))
+                    }
+                    None => pages >= 6 && titles[&(line.rank, &line.text)] * 2 > pages,
+                })
+                .map(|line| {
+                    dropped.insert(line.block);
+                    (line.page, line.distance.is_some())
+                })
+                .collect();
+            first_pass = Some(went);
+        }
+    }
+    if dropped.len() == texts.len() {
+        return;
+    }
     let mut index = 0;
     blocks.retain(|_| {
         index += 1;
@@ -647,7 +665,9 @@ fn join_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
 fn carries_on(before: &[Run], after: &[Run], without_capitals_too: bool) -> bool {
     let before = plain(before);
     let end = before.trim_end_matches(['"', '\'', '”', '’', '»', ')', ']', ' ']);
-    let closed = end.ends_with(['.', '!', '?', ':', ';', '…', '।', '॥', '。', '！', '？']);
+    let closed = end.ends_with([
+        '.', '!', '?', ':', ';', '…', '।', '॥', '。', '！', '？', '۔', '؟', '」',
+    ]);
     let first = after.first().and_then(|run| run.text.chars().next());
     !closed
         && first.is_some_and(|c| {
@@ -660,7 +680,7 @@ fn append(text: &mut Vec<Run>, more: Vec<Run>) {
         .first()
         .is_some_and(|run| run.text.starts_with(char::is_lowercase));
     if let Some(last) = text.last_mut() {
-        let word = last.text.strip_suffix(['-', '\u{AD}']);
+        let word = last.text.strip_suffix(['-', '\u{2010}', '\u{AD}']);
         match word.filter(|word| lower && word.ends_with(char::is_alphabetic)) {
             Some(word) => last.text.truncate(word.len()),
             None => last.text.push(' '),
@@ -1191,21 +1211,182 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_running_title_with_the_page_number_is_dropped() {
-        let pages: String = (1..=8)
-            .map(|page| {
-                format!(
-                    "<p class=\"n\">Tides {page}</p><p>Fact {}.</p>",
-                    page * page
-                )
+    /// One page for each item, holding these paragraphs.
+    fn pages(all: &[Vec<String>]) -> String {
+        // The first page has no class: a break before it would leave an empty page.
+        all.iter()
+            .enumerate()
+            .map(|(index, lines)| {
+                let class = if index == 0 { "" } else { " class=\"n\"" };
+                format!("<p{class}>{}</p>", lines.join("</p><p>"))
             })
+            .collect()
+    }
+
+    fn has(text: &str, line: &str) -> bool {
+        text.contains(&format!("<p>{line}</p>"))
+    }
+
+    #[test]
+    fn numbers_that_do_not_follow_the_pages_stay() {
+        // 7 and 8 end pages 3 and 4, so two pages share a distance by chance.
+        let numbers = [31, 5, 7, 8, 52, 19, 44, 3, 27, 60];
+        let all: Vec<_> = (0..10)
+            .map(|page| vec![format!("Fact {}.", page * page), numbers[page].to_string()])
             .collect();
-        let Some(text) = book("numbered", &pages) else {
+        let Some(text) = book("answers", &pages(&all)) else {
             return;
         };
-        assert!(!text.contains("Tides"), "{text}");
-        assert_eq!(text.matches("<p>Fact").count(), 8, "{text}");
+        for number in numbers {
+            assert!(has(&text, &number.to_string()), "{number} in {text}");
+        }
+
+        // Years follow the pages too, but no page is number 1901.
+        let all: Vec<_> = (1..=8)
+            .map(|page| vec![(1900 + page).to_string(), format!("Fact {}.", page * page)])
+            .collect();
+        let Some(text) = book("years", &pages(&all)) else {
+            return;
+        };
+        assert!(
+            (1901..=1908).all(|year| has(&text, &year.to_string())),
+            "{text}"
+        );
+
+        // In a short book only the page's own number goes.
+        for (name, away, stays) in [("own", 0, false), ("away", 4, true)] {
+            let all: Vec<_> = (1..=4)
+                .map(|page| vec![format!("Fact {}.", page * page), (page + away).to_string()])
+                .collect();
+            let Some(text) = book(name, &pages(&all)) else {
+                return;
+            };
+            assert_eq!(has(&text, &(2 + away).to_string()), stays, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_title_and_one_number_go_from_each_end() {
+        let all: Vec<_> = (1..=8)
+            .map(|page| {
+                let fact = format!("Fact {}.", page * page);
+                [
+                    "Ward round",
+                    "Allergic to penicillin",
+                    &fact,
+                    "Signed",
+                    "Tides",
+                    &page.to_string(),
+                ]
+                .map(str::to_string)
+                .to_vec()
+            })
+            .collect();
+        let Some(text) = book("ends", &pages(&all)) else {
+            return;
+        };
+        for (line, times) in [
+            ("Ward round", 0),
+            ("Allergic to penicillin", 8),
+            ("Signed", 8),
+            ("Tides", 0),
+            ("8", 0),
+        ] {
+            assert_eq!(
+                text.matches(&format!("<p>{line}</p>")).count(),
+                times,
+                "{line} in {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_repeats_only_when_it_is_on_most_pages() {
+        let all: Vec<_> = (1..=10)
+            .map(|page| {
+                let fact = format!("Fact {}.", page * page);
+                match page % 3 {
+                    0 => vec![
+                        "Row your boat".to_string(),
+                        fact,
+                        "Row your boat".to_string(),
+                    ],
+                    _ => vec![fact],
+                }
+            })
+            .collect();
+        let Some(text) = book("refrain", &pages(&all)) else {
+            return;
+        };
+        assert_eq!(text.matches("<p>Row your boat</p>").count(), 6, "{text}");
+        // Four lines, but only on two of six pages.
+        let Some(text) = book("refrain6", &pages(&all[4..])) else {
+            return;
+        };
+        assert_eq!(text.matches("<p>Row your boat</p>").count(), 4, "{text}");
+    }
+
+    #[test]
+    fn amounts_are_not_page_numbers() {
+        for number in ["1", " 12 ", "- 3 -", "—4—", "১২"] {
+            assert!(page_number(number).is_some(), "{number}");
+        }
+        for text in [
+            "$1", "2%", "-3", "4-", "(4)", "5.", "6 °", "£7", "1.5", "a1", "", "-", "1234567",
+        ] {
+            assert_eq!(page_number(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn numbered_days_stay() {
+        let all: Vec<_> = (1..=8)
+            .map(|page| vec![format!("Day {page}"), format!("Fact {}.", page * page)])
+            .collect();
+        let Some(text) = book("days", &pages(&all)) else {
+            return;
+        };
+        assert_eq!(text.matches("<p>Day ").count(), 8, "{text}");
+    }
+
+    #[test]
+    fn a_book_of_only_running_lines_keeps_them() {
+        let all: Vec<_> = (1..=8).map(|page| vec![page.to_string()]).collect();
+        let Some(text) = book("cards", &pages(&all)) else {
+            return;
+        };
+        assert_eq!(text.matches("<p>").count(), 8, "{text}");
+    }
+
+    #[test]
+    fn a_drop_cap_is_not_a_heading() {
+        let words = "arbour lights went out one after another. ".repeat(4);
+        let Some(text) = book(
+            "cap",
+            &format!("<h1>H</h1><p>{words}</p><h1>V</h1><p>{words}</p>"),
+        ) else {
+            return;
+        };
+        assert_eq!(text.matches("<h1").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn sentences_end_in_every_script() {
+        let run = |text: &str| {
+            vec![Run {
+                style: 0,
+                text: text.to_string(),
+            }]
+        };
+        for end in ["۔", "؟", "。」", "」"] {
+            assert!(
+                !carries_on(&run(&format!("text{end}")), &run("text"), true),
+                "{end}"
+            );
+        }
+        let mut text = run("har\u{2010}");
+        append(&mut text, run("bour"));
+        assert_eq!(plain(&text), "harbour");
     }
 
     #[test]
