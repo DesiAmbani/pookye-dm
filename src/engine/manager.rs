@@ -796,8 +796,7 @@ impl Manager {
     /// Rebuilds the queue the last run left behind. Job ids are kept, so a row
     /// the interface remembers still points at the same download. Downloads that
     /// were running come back queued and start on the first frame; ones the user
-    /// had paused stay paused, and videos — which have no byte map to resume
-    /// from — wait for the user rather than starting over unasked.
+    /// had paused stay paused. A video has no byte map, so it starts over.
     pub fn restore_queue(&mut self) {
         let saved = resume::load();
         let mut highest = 0u64;

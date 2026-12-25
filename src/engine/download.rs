@@ -285,7 +285,9 @@ pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
 
 /// Why a request got no answer, in plain words.
 fn broken(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
+    if error.is_builder() {
+        "This link isn't valid".to_string()
+    } else if error.is_timeout() {
         "The site took too long to answer".to_string()
     } else if error.is_connect() {
         "Couldn't reach the site. Check the link and the connection".to_string()
@@ -545,6 +547,14 @@ impl Worker {
         let resized =
             total > 0 && status.as_u16() == 200 && response.content_length() != Some(total);
         let place = header_text(&response, "content-range");
+        // "Nothing from there on": how a file of unknown size, or an empty one, ends.
+        if status.as_u16() == 416 && segment.unbounded {
+            let size = place.as_deref().and_then(|place| place.strip_prefix("bytes */")?.parse().ok());
+            if size.map_or(pos > 0, |size: u64| size == pos) {
+                segment.length.store(segment.done.load(Ordering::Relaxed), Ordering::Relaxed);
+                return Ok(());
+            }
+        }
         let answer = judge(status.as_u16(), place.as_deref(), pos, total, ranges);
         if resized || answer == Answer::Wrong {
             return Err(if status.is_success() {
@@ -613,6 +623,8 @@ impl Worker {
             }
             let read = job.wait_on(segment, || response.read(&mut buffer[..want]));
             let count = match read {
+                // One part has ended, and nobody said whether it was the last.
+                Ok(0) if segment.unbounded && landed && ranges => return Ok(()),
                 Ok(0) if segment.unbounded => {
                     // No size to check against, so this has to be the end of the file.
                     let done = segment.done.load(Ordering::Relaxed);

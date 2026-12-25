@@ -1032,8 +1032,10 @@ impl eframe::App for App {
         for one in &self.conversions {
             one.stop();
         }
-        // Its thread stops the program that reads the page.
-        self.video = None;
+        // Its thread stops the program that reads the page, and looks every tenth of a second.
+        if self.video.take().is_some() {
+            std::thread::sleep(Duration::from_millis(150));
+        }
         for install in self.installing.iter().chain(&self.installing_tool) {
             install.stop();
         }

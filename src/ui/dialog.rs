@@ -53,7 +53,7 @@ impl ProbeForm {
 }
 
 pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
-    if !app.show_add {
+    if !app.show_add || app.convert.is_some() {
         return;
     }
 

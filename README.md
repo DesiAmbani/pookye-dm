@@ -102,6 +102,11 @@ with a queue, per-connection telemetry and a browser handoff.
   right-clicked links to the app over a loopback API. The app hands back a token,
   the extension confirms it, and the cookies, referer and user-agent the browser
   held for the request are replayed so signed-in and hotlink-protected files work.
+- **Converting files, offline** — *Convert* on a finished download, or the Convert page for
+  any file: video, sound and pictures into other formats, PDF into pictures, text or an
+  EPUB, and ebooks and text into PDF. The original is never changed.
+- **Updates** — the app asks GitHub once a day and says when there is a newer version;
+  the About page downloads it, checks its fingerprint and installs it when told to.
 - **Video window** — a link on YouTube, Vimeo and similar sites opens a window with the
   picture, title and qualities of the page, each with its size. From there: video or
   sound only, one part of it, subtitles, and the videos of a playlist to tick.
@@ -120,12 +125,13 @@ with a queue, per-connection telemetry and a browser handoff.
 | Page | What it holds |
 | --- | --- |
 | **Downloads** | Paste bar, search and category filters, download rows with per-stream bars, batch actions |
+| **Convert** | A place to drop any file, and this session's conversions |
 | **Speed** | System-wide limit, presets, the PC's network chart and each download's share |
 | **Networks** | What each network fetched, in its own colour, then the pieces still being fetched |
 | **Schedule** | Concurrency limit and the waiting queue, with *Start now* |
 | **Settings** | Folder, streams per network, concurrency, slow mode, proxy, clipboard watch, history, tools |
 | **Arcade** | Tetris, Snake and Pac-Man, played with the arrow keys or WASD |
-| **About** | Version, licence, source and lineage |
+| **About** | Version, updates, the browser extension's folder, licence and lineage |
 
 ## Install
 
@@ -369,14 +375,14 @@ above are used as they are.
 ## Limitations (alpha)
 
 - Pausing is honoured between 64 KiB reads, so it is not instantaneous mid-chunk.
-- On a site without resume support a paused download still takes about 64 KiB every
-  three seconds to keep its connection, and a small file can finish that way. If the
+- On a site without resume support a paused download still takes about 128 KB
+  a second to keep its connection, and a small file can finish that way. If the
   app closes or the site ends the connection, the download starts over from zero.
 - Interrupted downloads resume after a restart from the bytes already on disk. A
   resumed job starts again from zero when the server no longer offers ranges, when
   the file's size has changed, or when the partial file has gone from its folder;
-  a download of unknown size cannot be resumed at all. Video pages have no byte map,
-  so they come back paused and start over when resumed. The queue is written every
+  a download of unknown size cannot be resumed at all. Videos have no byte map, so one
+  that was running starts over. The queue is written every
   two seconds, so a hard kill can lose up to that much progress. `queue.json` is
   stored in plain text in the same folder as the settings, including the cookies a
   browser handoff passed along for a signed-in download.
@@ -398,7 +404,6 @@ above are used as they are.
   off-screen rather than destroyed, so downloads and the browser bridge keep running.
   Left-click the icon to bring the window back; right-click for *Open Pookye DM* and
   *Quit Pookye DM*. With the setting off, closing quits as before.
-- There is no auto-updater yet.
 - The notification card only appears while the window is closed to the tray; with the
   window open, a finished download is announced by the in-app notice. The card and
   the taskbar progress are Windows-only, and the taskbar bar is drawn by Windows, so
