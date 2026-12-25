@@ -311,6 +311,9 @@ pub struct Settings {
     /// Watch the clipboard for copied links.
     #[serde(default = "default_true")]
     pub clipboard: bool,
+    /// Ask GitHub for a newer version once a day.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
     /// Legacy field from before the interface was rebuilt; kept so old settings load.
     #[serde(default)]
     pub category: Option<String>,
@@ -338,6 +341,7 @@ impl Default for Settings {
             usb_tether: false,
             guide_done: false,
             clipboard: true,
+            check_updates: true,
             category: None,
             history: Vec::new(),
         }

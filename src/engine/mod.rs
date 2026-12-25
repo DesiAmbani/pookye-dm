@@ -17,7 +17,7 @@ mod manager;
 mod resume;
 mod share;
 #[cfg(test)]
-mod testsite;
+pub(crate) mod testsite;
 pub mod tools;
 mod video;
 
