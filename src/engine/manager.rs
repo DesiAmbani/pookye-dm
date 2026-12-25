@@ -320,6 +320,7 @@ impl Manager {
                 folder,
                 requested,
                 proxy: self.proxy.clone(),
+                limit: self.limiter.rate(),
                 choice: job.context.video.clone(),
                 old_format: job.context.format.clone(),
             };

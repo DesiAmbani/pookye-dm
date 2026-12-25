@@ -801,9 +801,7 @@ fn choices(sheet: &mut Sheet, ui: &mut Ui) {
             .iter()
             .map(|quality| {
                 let name = format!("{}p", quality.height);
-                // The engine's note for 1440p says the height again.
-                let note = quality.note.trim_start_matches(name.as_str()).trim_start();
-                (name, note, size(quality.bytes))
+                (name, quality.note, size(quality.bytes))
             })
             .collect();
         rows_to_pick(ui, "video-qualities", &rows, &mut sheet.quality);

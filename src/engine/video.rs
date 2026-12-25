@@ -43,7 +43,7 @@ pub struct VideoPage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoQuality {
     pub height: u32,
-    /// "8K", "4K", "1440p HD", "Full HD", "HD" or nothing.
+    /// "8K", "4K", "Quad HD", "Full HD", "HD" or nothing.
     pub note: &'static str,
     /// Picture and sound together.
     pub bytes: Option<u64>,
@@ -352,6 +352,7 @@ fn download_args(
     proxy: Option<&str>,
     choice: Option<&VideoChoice>,
     old_format: Option<&str>,
+    limit: u64,
 ) -> Vec<OsString> {
     let mut args = common_args(tools, proxy);
     let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
@@ -363,7 +364,13 @@ fn download_args(
         Some(_) => "bv*+ba[ext=m4a]/bv*+ba/b".to_string(),
     };
     add(&["-f", &format, "--no-playlist", "--playlist-items", "1"]);
-    add(&["--concurrent-fragments", "8", "--embed-metadata", "--windows-filenames"]);
+    add(&["--embed-metadata", "--windows-filenames"]);
+    // yt-dlp holds each piece to the limit on its own, so a limited download fetches one at
+    // a time. shortcut: two videos at once get the limit each; share it if that matters.
+    match limit {
+        0 => add(&["--concurrent-fragments", "8"]),
+        limit => add(&["--limit-rate", &limit.to_string()]),
+    }
     // The folder's own path stays out of the template, where % and $ mean something.
     add(&["-o", "video.%(ext)s", "--newline", "--progress"]);
     add(&["--print", &format!("before_dl:{PAGE}%(.{{title,is_live,format_id,filesize,filesize_approx}})j")]);
@@ -530,7 +537,7 @@ fn note(height: u32) -> &'static str {
     match height {
         4320.. => "8K",
         2160 => "4K",
-        1440 => "1440p HD",
+        1440 => "Quad HD",
         1080 => "Full HD",
         720 => "HD",
         _ => "",
@@ -859,6 +866,8 @@ pub struct VideoJob {
     pub folder: PathBuf,
     pub requested: Option<String>,
     pub proxy: Option<String>,
+    /// Bytes a second when it starts; 0 is no limit.
+    pub limit: u64,
     pub choice: Option<VideoChoice>,
     /// The selector a job from an earlier version was saved with.
     pub old_format: Option<String>,
@@ -888,8 +897,15 @@ fn run(
     let scratch = Scratch::new(&job.folder)?;
 
     let mut cmd = command(&tools.yt_dlp);
-    cmd.args(download_args(tools, &job.url, job.proxy.as_deref(), choice, job.old_format.as_deref()))
-        .current_dir(&scratch.0);
+    cmd.args(download_args(
+        tools,
+        &job.url,
+        job.proxy.as_deref(),
+        choice,
+        job.old_format.as_deref(),
+        job.limit,
+    ))
+    .current_dir(&scratch.0);
     let mut tracks = Tracks::default();
     let mut live = false;
     let mut produced = None;
@@ -1059,7 +1075,7 @@ mod tests {
     }
 
     fn args(choice: Option<&VideoChoice>, old_format: Option<&str>) -> Vec<String> {
-        download_args(&tools(), "https://youtu.be/abc", None, choice, old_format)
+        download_args(&tools(), "https://youtu.be/abc", None, choice, old_format, 0)
             .iter()
             .map(|arg| arg.to_string_lossy().to_string())
             .collect()
@@ -1208,14 +1224,17 @@ mod tests {
     fn every_download_carries_the_common_arguments() {
         let tools = Tools { deno: Some("/tools/deno".into()), ..tools() };
         let proxy = Some("socks5://10.0.0.1:1080");
-        let args: Vec<String> = download_args(&tools, "-x", proxy, Some(&VideoChoice::default()), None)
+        let args: Vec<String> = download_args(&tools, "-x", proxy, Some(&VideoChoice::default()), None, 0)
             .iter()
             .map(|arg| arg.to_string_lossy().to_string())
             .collect();
-        assert!(holds(&args, &["--concurrent-fragments", "8", "--embed-metadata", "--windows-filenames"]));
+        assert!(holds(&args, &["--embed-metadata", "--windows-filenames", "--concurrent-fragments", "8"]));
         assert!(holds(&args, &["--js-runtimes", "deno:/tools/deno"]));
         assert!(holds(&args, &["--proxy", "socks5://10.0.0.1:1080"]));
         assert!(holds(&args, &["-f", "bv*+ba[ext=m4a]/bv*+ba/b"]));
+        let slow = download_args(&tools, "-x", None, None, None, 50_000);
+        assert!(slow.windows(2).any(|pair| pair[0] == "--limit-rate" && pair[1] == "50000"));
+        assert!(!slow.iter().any(|arg| arg == "--concurrent-fragments"));
         // Whatever the link looks like, it is not an option.
         assert_eq!(&args[args.len() - 2..], ["--", "-x"]);
     }
@@ -1351,6 +1370,7 @@ mod tests {
             folder: folder.into(),
             requested: None,
             proxy: None,
+            limit: 0,
             choice: Some(choice),
             old_format: None,
         }

@@ -625,7 +625,7 @@ fn fetch_file(
 
 /// The SHA-256 a list gives for a file, in lower case. Lists come as
 /// `<hash>  <file>` lines, or as PowerShell's `Hash : <hash>` for a single file.
-fn listed_hash(list: &str, file: &str) -> Option<String> {
+pub(crate) fn listed_hash(list: &str, file: &str) -> Option<String> {
     list.lines()
         .filter_map(|line| match line.split_once(':') {
             Some((key, hash)) if key.trim() == "Hash" => Some(hash.trim()),
@@ -639,7 +639,7 @@ fn listed_hash(list: &str, file: &str) -> Option<String> {
 }
 
 /// The SHA-256 of a file as it is on the disk, in lower case.
-fn hash_file(path: &Path) -> io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut context = Context::new(&SHA256);
     let mut block = vec![0; CHUNK];

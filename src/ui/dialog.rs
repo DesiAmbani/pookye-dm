@@ -6,13 +6,14 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Ui, Vec2};
 
 use crate::store;
 use crate::widgets::{self, Pill};
 use crate::{brand, engine, App, Page};
+
+const WIDTH: f32 = 540.0;
+const BUTTON_W: f32 = 104.0;
 
 pub(crate) struct ProbeForm {
     pub(crate) url: String,
@@ -51,55 +52,6 @@ impl ProbeForm {
     }
 }
 
-/// A sunken input well: near-black with a hairline, so text sits *in* the sheet.
-fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> egui::Response {
-    let frame = Frame::new()
-        .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-        .stroke(Stroke::new(1.0_f32, brand::hairline()))
-        .corner_radius(CornerRadius::same(brand::R_PILL))
-        .inner_margin(Margin::symmetric(12, 9));
-    frame
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .frame(false)
-                    .hint_text(RichText::new(hint).color(brand::DIM))
-                    .desired_width(width),
-            )
-        })
-        .inner
-}
-
-fn close_button(ui: &mut Ui) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let hover = ui.ctx().animate_bool_with_time(
-        response.id.with("hover"),
-        response.hovered(),
-        0.13,
-    );
-    let painter = ui.painter();
-    painter.circle_filled(
-        rect.center(),
-        13.0,
-        brand::mix(Color32::TRANSPARENT, brand::ROSE, hover),
-    );
-    let c = rect.center();
-    let ink = brand::mix(brand::MUTED, brand::INK, hover);
-    let d = 3.4;
-    painter.line_segment(
-        [c + Vec2::new(-d, -d), c + Vec2::new(d, d)],
-        Stroke::new(1.4_f32, ink),
-    );
-    painter.line_segment(
-        [c + Vec2::new(d, -d), c + Vec2::new(-d, d)],
-        Stroke::new(1.4_f32, ink),
-    );
-    response.clicked()
-}
-
 pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     if !app.show_add {
         return;
@@ -126,212 +78,113 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     let mut check = false;
     let mut start: Option<(String, Option<String>)> = None;
 
+    let per = |streams: usize| if streams == 0 { 8 } else { streams };
     egui::Window::new("new-download")
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
-        .fixed_size(Vec2::new(568.0, 0.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -16.0 + (1.0 - fade) * 14.0))
+        .fixed_size(Vec2::new(WIDTH, 0.0))
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, (1.0 - fade) * 14.0))
         .frame(brand::window_frame())
         .show(ctx, |ui| {
-            ui.set_width(528.0);
+            ui.set_width(WIDTH);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            widgets::card_title(ui, "New download");
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        RichText::new("New download")
-                            .font(brand::semi(19.0))
-                            .color(brand::INK),
-                    );
-                    ui.label(
-                        RichText::new("Paste a link to a file and choose where it lands.")
-                            .size(11.5)
-                            .color(brand::DIM),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    if close_button(ui) {
-                        close = true;
-                    }
-                });
-            });
-
-            ui.add_space(14.0);
-            widgets::section_label(ui, "Link");
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                let button = 96.0;
-                let width = (ui.available_width() - button - 10.0).max(120.0);
-                let response = field(ui, &mut app.add.url, "https://example.com/file.iso", width);
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    check = true;
-                }
-                let label = if app.add.checking {
-                    "Checking…"
-                } else {
-                    "Check link"
-                };
-                if widgets::pill_sized(ui, label, Pill::Quiet, button) {
-                    check = true;
-                }
-            });
-
-            ui.add_space(6.0);
-            let (line, colour) = if app.add.checking {
-                ("Reaching the server…".to_string(), brand::MUTED)
-            } else if let Some(error) = &app.add.error {
-                (error.clone(), brand::ACCENT_BRIGHT)
-            } else if let Some(info) = &app.add.info {
-                let size = info
-                    .total
-                    .map(engine::format_bytes)
-                    .unwrap_or_else(|| "unknown size".to_string());
-                let ranges = if info.ranges {
-                    "parallel streams available"
-                } else {
-                    "single stream only"
-                };
-                (format!("{size} · {ranges}"), brand::MUTED)
-            } else {
-                (
-                    "Size and streams show up once the link is checked.".to_string(),
-                    brand::DIM,
-                )
-            };
-            ui.label(RichText::new(line).size(11.2).color(colour));
-
-            ui.add_space(12.0);
-            widgets::divider(ui);
-            ui.add_space(12.0);
-
-            widgets::section_label(ui, "Destination");
-            ui.add_space(2.0);
-            ui.label(RichText::new("File name").size(11.2).color(brand::MUTED));
-            field(ui, &mut app.add.name, "Taken from the link", 480.0);
-            ui.add_space(6.0);
-            ui.label(RichText::new("Save in").size(11.2).color(brand::MUTED));
-            field(ui, &mut app.add.folder, "Folder path", 480.0);
-
-            ui.add_space(12.0);
-            widgets::divider(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                widgets::section_label(ui, "Networks");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let chosen = app.add.networks.iter().filter(|on| **on).count();
-                    ui.label(
-                        RichText::new(format!("{chosen} of {} selected", app.adapters.len()))
-                            .size(10.2)
-                            .color(brand::DIM),
-                    );
-                });
-            });
-            ui.add_space(4.0);
-            if app.adapters.is_empty() {
-                ui.label(
-                    RichText::new("No adapters found; the default route carries the download.")
-                        .size(10.8)
-                        .color(brand::DIM),
-                );
-            }
-            // Bounded so a machine with many adapters scrolls instead of pushing
-            // the sheet past the bottom of a small window.
+            // What is between the title and the buttons scrolls in a small window.
             egui::ScrollArea::vertical()
-                .id_salt("add-networks")
-                .max_height(132.0)
+                .max_height((screen.height() - 200.0).max(160.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for index in 0..app.adapters.len() {
-                        let adapter = app.adapters[index].clone();
-                        let selected = app.add.networks.get(index).copied().unwrap_or(false);
-                        Frame::new()
-                            .fill(if selected {
-                                brand::ROSE_DEEP
-                            } else {
-                                brand::SURFACE_RAISED
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if selected { brand::ROSE } else { brand::hairline() },
-                            ))
-                            .corner_radius(CornerRadius::same(brand::R_TILE))
-                            .inner_margin(Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let mut on = selected;
-                                    if ui.checkbox(&mut on, "").changed() {
-                                        app.add.networks[index] = on;
-                                    }
-                                    ui.label(
-                                        RichText::new(&adapter.name)
-                                            .font(brand::medium(11.6))
-                                            .color(brand::INK),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(adapter.ip.to_string())
-                                                    .size(9.8)
-                                                    .color(brand::DIM),
-                                            );
-                                        },
-                                    );
-                                });
-                            })
-                            .response
-                            .on_hover_text(adapter.label());
-                        ui.add_space(3.0);
+                    ui.set_width(WIDTH - 12.0);
+                    let action = |ui: &Ui| ui.available_width() - BUTTON_W - 8.0;
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+
+                    widgets::section_label(ui, "Link");
+                    ui.horizontal(|ui| {
+                        let width = action(ui);
+                        let link = &mut app.add.url;
+                        let field = widgets::field(ui, link, "https://example.com/file.iso", width);
+                        let entered = field.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        let label = if app.add.checking { "Checking" } else { "Check link" };
+                        check |= widgets::pill_sized(ui, label, Pill::Quiet, BUTTON_W) || entered;
+                    });
+                    let (line, colour) = if app.add.checking {
+                        ("Asking the site".to_string(), brand::MUTED)
+                    } else if let Some(error) = &app.add.error {
+                        (error.clone(), brand::BAD)
+                    } else if let Some(info) = &app.add.info {
+                        let size = info
+                            .total
+                            .map(engine::format_bytes)
+                            .unwrap_or_else(|| "Unknown size".to_string());
+                        let ranges = if info.ranges {
+                            "can be fetched in pieces"
+                        } else {
+                            "comes in one piece, and can't resume after the app closes"
+                        };
+                        (format!("{size} · {ranges}"), brand::MUTED)
+                    } else {
+                        ("Checking shows the size and name. It is optional".to_string(), brand::DIM)
+                    };
+                    ui.label(RichText::new(line).size(brand::SMALL).color(colour));
+
+                    ui.add_space(8.0);
+                    widgets::section_label(ui, "File name");
+                    let width = ui.available_width();
+                    widgets::field(ui, &mut app.add.name, "Taken from the link", width);
+                    ui.add_space(8.0);
+                    widgets::section_label(ui, "Save in");
+                    ui.horizontal(|ui| {
+                        let width = action(ui);
+                        widgets::field(ui, &mut app.add.folder, "Your Downloads folder", width);
+                        if widgets::pill_sized(ui, "Browse", Pill::Quiet, BUTTON_W) {
+                            app.browse_sheet_folder();
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    widgets::section_label(ui, "Networks");
+                    if app.adapters.is_empty() {
+                        widgets::hint(ui, "None found, so Windows picks the way out");
                     }
+                    for index in 0..app.adapters.len() {
+                        let adapter = &app.adapters[index];
+                        let Some(on) = app.add.networks.get_mut(index) else { break };
+                        ui.horizontal(|ui| {
+                            ui.checkbox(on, RichText::new(&adapter.name).color(brand::INK))
+                                .on_hover_text(adapter.label())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            widgets::hint(ui, adapter.ip.to_string());
+                        });
+                    }
+
+                    ui.add_space(8.0);
+                    widgets::section_label(ui, "Streams per network");
+                    ui.horizontal_wrapped(|ui| {
+                        for option in [0usize, 4, 8, 16, 32] {
+                            let label = match option {
+                                0 => "Auto".to_string(),
+                                option => option.to_string(),
+                            };
+                            if widgets::chip(ui, &label, app.add.per_network == option) {
+                                app.add.per_network = option;
+                            }
+                        }
+                    });
                 });
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Streams per network")
-                    .size(11.2)
-                    .color(brand::MUTED),
-            );
-            ui.add_space(3.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for option in [0usize, 4, 8, 16, 32] {
-                    let label = if option == 0 {
-                        "Auto".to_string()
-                    } else {
-                        option.to_string()
-                    };
-                    if widgets::chip(ui, &label, app.add.per_network == option) {
-                        app.add.per_network = option;
-                    }
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Eight per network when left on Auto.")
-                        .size(9.6)
-                        .color(brand::DIM),
-                );
-            });
-
-            ui.add_space(14.0);
-            widgets::divider(ui);
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             let chosen = app.add.networks.iter().filter(|on| **on).count().max(1);
-            let per = if app.add.per_network == 0 {
-                8
-            } else {
-                app.add.per_network
-            };
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} network{} · {} streams",
-                        chosen,
+                widgets::hint(
+                    ui,
+                    format!(
+                        "{chosen} network{} · {} streams",
                         if chosen == 1 { "" } else { "s" },
-                        chosen * per
-                    ))
-                    .size(10.4)
-                    .color(brand::DIM),
+                        chosen * per(app.add.per_network)
+                    ),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::pill(ui, "Start download", Pill::Primary) {
@@ -366,11 +219,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                 labels.push(adapter.label());
             }
         }
-        let per = if app.add.per_network == 0 {
-            8
-        } else {
-            app.add.per_network
-        };
+        let per = per(app.add.per_network);
         match app
             .manager
             .add_bound(url, name, &folder, per, binds, labels, engine::RequestContext::default())

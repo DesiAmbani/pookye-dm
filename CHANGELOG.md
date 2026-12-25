@@ -16,17 +16,23 @@ project uses [Semantic Versioning](https://semver.org/).
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
-- **Converting files, offline** (the part that does the work, not on screen yet): video,
-  sound, pictures, PDFs, ebooks and text into other common formats. The original is never
-  changed and no existing file is replaced.
+- **An installer**: Pookye DM installs for one person, without administrator rights, with
+  a Start menu entry and an uninstaller that keeps the settings unless told otherwise.
+  There is a portable copy too.
+- The program file carries the app's icon, name and version.
+- **Updates**: once a day the app asks GitHub for a newer version, and says so in the bar
+  at the bottom. The About page downloads it, checks its fingerprint and installs it when
+  you say so. A portable copy opens the download page. The check can be turned off.
+- **Converting files, offline**: video, sound, pictures, PDFs, ebooks and text into other
+  common formats, with **Convert** on a finished download or on a page of its own for any
+  file. The original is never changed and no existing file is replaced.
 - **A window for videos**: a video link, pasted or sent by the browser extension, opens a
   window with the picture, title and qualities of the page. It has audio only, a part
   between two times, subtitles, and a playlist to tick. Missing tools are offered for
   installing there.
 - **More from a video page**: a video can be saved at a chosen height, as MP3 or M4A, as
   only a part of it, and with subtitles inside it or in a file beside it. Playlists are
-  read too, up to 500 videos. The proxy setting now counts for video pages as well.
-
+  read too, up to 500 videos. The proxy setting and the speed limit count for videos too.
 - **A colour per network**: the Networks page shows each network in its own colour, the
   same for every download.
 - **Tools** in the settings lists yt-dlp, ffmpeg, Deno and MuPDF with their versions, and
@@ -37,6 +43,7 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The app opens without a console window behind it.
 - Streams share the work. One that runs out takes over part of the slowest remaining
   range, sized by the speed of both, so a slow network no longer holds up a fast one.
 - A stream that fails gives its range back for the others to finish. The download fails
@@ -48,7 +55,6 @@ project uses [Semantic Versioning](https://semver.org/).
   download, instead of queueing the site's default quality.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
-- Building from source needs Rust 1.88 or newer, which the libraries already required.
 - The Downloads page has one gold button, every row's buttons are in the same column, and
   the large speed is Pookye's own, with the whole PC's beside it.
 - The strip under a download draws each piece in the colour of the network that fetched
@@ -59,9 +65,6 @@ project uses [Semantic Versioning](https://semver.org/).
 - The settings are grouped, and those that did nothing are gone. Older settings files
   still load.
 - The extension's popup and icons have the app's black and gold.
-
-- The strip under a download draws each piece at its true place and length in the file.
-  The Networks page counts and lists only the pieces still being fetched.
 - `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
   app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
   `PATH`. Loose copies beside the app or in the folder it was started from are no longer
@@ -69,7 +72,6 @@ project uses [Semantic Versioning](https://semver.org/).
 - The app installs `yt-dlp` and `ffmpeg` itself and checks each download's fingerprint
   before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
   which checked nothing, is gone.
-- Building from source needs Rust 1.88 or newer, which the libraries already required.
 - Videos are fetched eight pieces at a time, and your own yt-dlp settings file no longer
   changes what the app downloads.
 - Building from source needs Rust 1.88 or newer, which the libraries already required.
@@ -84,7 +86,6 @@ project uses [Semantic Versioning](https://semver.org/).
   appears in the folder after all.
 - Figures on the Networks page no longer lie on the bars, long names stay inside the
   window, and a finished download shows no speed.
-
 - When a connection breaks on a site without resume support, the rest of the file is no
   longer written in the wrong place. The download starts over from zero, and fails with
   a reason if the connection keeps breaking. A site that gives no size and ends the

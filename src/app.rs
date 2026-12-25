@@ -12,7 +12,9 @@ use crate::dialog::ProbeForm;
 use crate::engine::convert::{Conversion, Converter, Format, Programs, Quality, State};
 use crate::engine::tools::{self, Tool};
 use crate::engine::{self, Manager, Status};
+use crate::update::Updates;
 use crate::{api, brand, dialog, pages, store};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Downloads,
@@ -29,6 +31,8 @@ pub(crate) enum Page {
 enum Picking {
     FileToConvert,
     DownloadFolder,
+    /// Only for the download in the New download sheet.
+    SheetFolder,
 }
 
 /// The sidebar's list filters, matching the original's four tabs.
@@ -143,6 +147,7 @@ pub(crate) struct App {
     pub(crate) convert: Option<crate::ui::convert::Form>,
     /// The Windows dialog that is open, and what its answer is for.
     picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
+    pub(crate) updates: Updates,
 }
 
 impl App {
@@ -225,6 +230,7 @@ impl App {
             announced: HashSet::new(),
             convert: None,
             picking: None,
+            updates: Updates::new(),
         }
     }
 
@@ -372,11 +378,36 @@ impl App {
     fn handle_tray(&mut self, ctx: &egui::Context) {
         match crate::tray::poll() {
             Some(crate::tray::TrayEvent::Show) => self.come_forward(ctx),
-            Some(crate::tray::TrayEvent::Quit) => {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            Some(crate::tray::TrayEvent::Quit) => self.quit(ctx),
             None => {}
+        }
+    }
+
+    /// Closes the app, also when a close would go to the tray.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// What closing the app now would interrupt.
+    pub(crate) fn busy(&self) -> bool {
+        self.manager.downloading_count() > 0 || self.converting() > 0
+    }
+
+    /// Closes the app and has the downloaded update installed.
+    pub(crate) fn install_update(&mut self, ctx: &egui::Context) {
+        if self.updates.install_on_exit() {
+            self.quit(ctx);
+        }
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if self.settings.check_updates {
+            self.updates.check_daily(self.settings.active_proxy());
+        }
+        // The person asked for the update, so only running work makes it ask again.
+        if self.updates.just_arrived() && !self.busy() {
+            self.install_update(ctx);
         }
     }
 
@@ -725,6 +756,11 @@ impl App {
         self.pick(Picking::DownloadFolder);
     }
 
+    /// Asks where the download in the New download sheet should go.
+    pub(crate) fn browse_sheet_folder(&mut self) {
+        self.pick(Picking::SheetFolder);
+    }
+
     fn pick(&mut self, what: Picking) {
         if self.picking.is_some() {
             return;
@@ -733,7 +769,9 @@ impl App {
         let start = PathBuf::from(self.settings.folder.trim());
         let answer = match what {
             Picking::FileToConvert => crate::picker::pick_file(owner, &start),
-            Picking::DownloadFolder => crate::picker::pick_folder(owner, &start),
+            Picking::DownloadFolder | Picking::SheetFolder => {
+                crate::picker::pick_folder(owner, &start)
+            }
         };
         self.picking = Some((what, answer));
     }
@@ -750,6 +788,7 @@ impl App {
                 self.settings.folder = folder.display().to_string();
                 self.dirty = true;
             }
+            (Picking::SheetFolder, Some(folder)) => self.add.folder = folder.display().to_string(),
             (_, None) => {}
         }
         self.picking = None;
@@ -879,6 +918,7 @@ impl eframe::App for App {
         self.poll_probe();
         self.poll_conversions();
         self.poll_picker();
+        self.poll_updates(ctx);
 
         // The whole machine's traffic, each direction on its own, so the
         // headline reads like a network monitor even while Pookye is idle.
@@ -960,8 +1000,6 @@ impl eframe::App for App {
         crate::ui::quick::draw(self, ctx);
         crate::ui::convert::draw(self, ctx);
         self.toast(ctx);
-
-
 
         if self.dirty && self.saved_at.elapsed() > Duration::from_millis(800) {
             store::save(&self.settings);

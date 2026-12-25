@@ -19,6 +19,7 @@ mod store;
 mod taskbar;
 mod tray;
 mod ui;
+mod update;
 #[cfg(windows)]
 mod winmsg;
 
@@ -61,9 +62,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Pookye Download Manager",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, settings, bridge)))),
-    )
+    );
+    update::finish();
+    result
 }

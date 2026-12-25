@@ -345,6 +345,9 @@ pub struct Settings {
     /// Watch the clipboard for copied links.
     #[serde(default = "default_true")]
     pub clipboard: bool,
+    /// Ask GitHub for a newer version once a day.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
 }
@@ -364,6 +367,7 @@ impl Default for Settings {
             proxy_on: false,
             proxy: String::new(),
             clipboard: true,
+            check_updates: true,
             history: Vec::new(),
         }
     }

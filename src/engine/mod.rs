@@ -17,7 +17,7 @@ mod manager;
 mod resume;
 mod share;
 #[cfg(test)]
-mod testsite;
+pub(crate) mod testsite;
 pub mod tools;
 mod video;
 
@@ -28,6 +28,8 @@ pub use video::{
     estimate, is_video_url, read_page, AudioKind, PlaylistEntry, Subtitle, SubtitleChoice,
     VideoChoice, VideoPage,
 };
+#[cfg(test)]
+pub use video::{Playlist, VideoQuality};
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -320,6 +322,11 @@ impl Limiter {
             state.rate = bytes_per_second.max(0.0);
             state.next = Instant::now();
         }
+    }
+
+    /// Bytes per second; 0 means unlimited.
+    pub(crate) fn rate(&self) -> u64 {
+        self.state.lock().map_or(0, |state| state.rate as u64)
     }
 
     pub(crate) fn consume(&self, bytes: u64, cancel: &AtomicBool) {

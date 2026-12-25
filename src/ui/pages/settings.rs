@@ -1,9 +1,5 @@
 //! Settings page: folder, streams, slow mode, proxy, behaviour and tools.
 
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
-
 use super::prelude::*;
 use super::tools;
 
@@ -131,6 +127,13 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                 changed = true;
             }
             rule(ui);
+            changed |= toggle(
+                ui,
+                "Check for updates",
+                "Asks GitHub once a day whether there is a newer version",
+                &mut app.settings.check_updates,
+            );
+            rule(ui);
             let kept = match app.settings.history.len() {
                 0 => "Empty".to_string(),
                 1 => "1 finished download is remembered".to_string(),
@@ -155,44 +158,25 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-type Choosing = Arc<Mutex<Option<Receiver<Option<PathBuf>>>>>;
-
-/// The folder field with Browse beside it. True when the folder changed.
+/// The folder field with Browse beside it. True when the folder was typed; the answer of
+/// the Windows dialog arrives on another frame.
 fn folder(app: &mut App, ui: &mut egui::Ui) -> bool {
-    // The Windows dialog that is open, if any; its answer arrives on another frame.
-    let choosing: Choosing =
-        ui.data_mut(|data| data.get_temp_mut_or_default::<Choosing>(egui::Id::new("folder")).clone());
-    let Ok(mut choosing) = choosing.lock() else {
-        return false;
-    };
-    let mut changed = false;
-    let answer = choosing.as_ref().map(|answer| answer.try_recv());
-    match answer {
-        None | Some(Err(TryRecvError::Empty)) => {}
-        Some(answer) => {
-            *choosing = None;
-            if let Ok(Some(folder)) = answer {
-                app.settings.folder = folder.display().to_string();
-                changed = true;
-            }
-        }
-    }
-
     ui.label(
         RichText::new("Download folder")
             .font(brand::medium(brand::BODY))
             .color(brand::INK),
     );
-    ui.horizontal(|ui| {
-        const BROWSE_W: f32 = 88.0;
-        let width = ui.available_width() - BROWSE_W - ui.spacing().item_spacing.x;
-        changed |= w::field(ui, &mut app.settings.folder, "Your Downloads folder", width).changed();
-        if w::pill_sized(ui, "Browse", Pill::Quiet, BROWSE_W) && choosing.is_none() {
-            let owner = app.window.as_ref().map_or(0, |window| window.handle());
-            let start = Path::new(app.settings.folder.trim());
-            *choosing = Some(crate::picker::pick_folder(owner, start));
-        }
-    });
+    let changed = ui
+        .horizontal(|ui| {
+            const BROWSE_W: f32 = 88.0;
+            let width = ui.available_width() - BROWSE_W - ui.spacing().item_spacing.x;
+            let field = w::field(ui, &mut app.settings.folder, "Your Downloads folder", width);
+            if w::pill_sized(ui, "Browse", Pill::Quiet, BROWSE_W) {
+                app.browse_folder();
+            }
+            field.changed()
+        })
+        .inner;
     hint(ui, "A folder that is missing is created");
     changed
 }

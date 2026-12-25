@@ -56,6 +56,12 @@ impl App {
                             None => "Browser bridge offline".to_string(),
                         };
                         ui.label(RichText::new(bridge).size(brand::SMALL).color(brand::DIM));
+                        if let crate::update::State::Ready(version) = self.updates.state() {
+                            ui.add_space(12.0);
+                            if crate::widgets::text_link(ui, &format!("Version {version} is ready")) {
+                                self.go(Page::About);
+                            }
+                        }
                         ui.add_space(12.0);
                         // The folder gives way when the window is narrow.
                         ui.add(
