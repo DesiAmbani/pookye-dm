@@ -938,7 +938,9 @@ fn run(
             show(&name);
             tracks = Tracks::new(&[page]);
         } else if let Some(formats) = line.strip_prefix(TRACKS) {
-            if let Ok(formats) = serde_json::from_str::<Vec<Value>>(formats) {
+            // Empty when the page itself is the one track.
+            let formats: Vec<Value> = serde_json::from_str(formats).unwrap_or_default();
+            if !formats.is_empty() {
                 tracks = Tracks::new(&formats);
             }
         } else if let Some(file) = line.strip_prefix(FILE) {
@@ -1400,7 +1402,7 @@ mod tests {
             "finished",
             "#!/bin/sh\n\
              echo 'pookye-page {\"title\": \"100% sea\", \"format_id\": \"0\", \"filesize\": 6}'\n\
-             echo 'pookye-tracks NA'\n\
+             echo 'pookye-tracks []'\n\
              echo 'pookye-progress 3 6 NA NA 0'\n\
              printf 'video!' > video.mp4; echo text > video.en.srt\n\
              echo 'pookye-file \"video.mp4\"'\n",
@@ -1428,10 +1430,14 @@ mod tests {
         let (folder, tools) = stand_in(
             "failed",
             "#!/bin/sh\necho half > video.mp4.part\n\
+             echo 'pookye-page {\"title\": \"One\", \"format_id\": \"0\"}'\n\
+             echo 'pookye-tracks []'\necho 'pookye-progress 3 6 NA NA 0'\n\
              echo 'ERROR: [youtube] abc: Private video. Sign in' >&2\nexit 1\n",
         );
         let slot = Mutex::new(None);
-        let failed = run(&tools, &job(&folder, VideoChoice::default()), &Progress::new(), &slot);
+        let progress = Progress::new();
+        let failed = run(&tools, &job(&folder, VideoChoice::default()), &progress, &slot);
+        assert_eq!((progress.bytes(), progress.total()), (3, 6));
         assert!(failed.unwrap_err().contains("private"));
         assert!(names(&folder).is_empty());
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
