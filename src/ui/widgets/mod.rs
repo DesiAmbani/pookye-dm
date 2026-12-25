@@ -10,9 +10,12 @@ mod rows;
 mod surfaces;
 
 pub(crate) use bars::{network_chart, progress, segment};
-pub(crate) use controls::{chip, pill, pill_sized, text_link, Pill};
+pub(crate) use controls::{chip, field, pill, pill_sized, slider, text_link, Pill};
 pub(crate) use files::{host_of, open_file, show_in_folder};
 pub(crate) use icons::Icon;
 pub(crate) use navigation::{nav, switch};
 pub(crate) use rows::{download_row, status_colour, status_pill};
-pub(crate) use surfaces::{card, divider, metric, page_heading, section_label};
+pub(crate) use surfaces::{
+    card, card_title, divider, hint, metric, name_row, page_heading, page_scroll, section_label,
+    setting,
+};

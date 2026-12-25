@@ -341,7 +341,7 @@ fn segment_strip(ui: &mut Ui, job_id: u64, segments: &[(u64, u64, u64, usize)], 
             };
             // Keyed by its first byte: a range keeps its track when others are
             // added before it.
-            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width);
+            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width, brand::ACCENT);
         }
     });
 }

@@ -1,4 +1,4 @@
-//! Flat buttons, chips and the round selection control.
+//! Flat buttons, chips, fields, sliders and the round selection control.
 
 use super::prelude::*;
 
@@ -10,40 +10,50 @@ pub(crate) enum Pill {
     Quiet,
 }
 
+/// What a control drawn by hand owes besides its look: the hand cursor, a ring for people
+/// who move by keyboard, and its name for screen readers.
+pub(super) fn control(ui: &Ui, response: &Response, kind: egui::WidgetType, label: &str) {
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(brand::R_PILL),
+            Stroke::new(1.5_f32, brand::ACCENT_BRIGHT),
+            StrokeKind::Outside,
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, true, label));
+}
+
 pub(crate) fn pill(ui: &mut Ui, label: &str, kind: Pill) -> bool {
     pill_sized(ui, label, kind, 0.0)
 }
 
 pub(crate) fn pill_sized(ui: &mut Ui, label: &str, kind: Pill, min_width: f32) -> bool {
-    let font = brand::medium(12.5);
+    let font = brand::medium(brand::BODY);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let pad = Vec2::new(15.0, 7.0);
-    let size = Vec2::new(
-        (galley.size().x + pad.x * 2.0).max(min_width),
-        (galley.size().y + pad.y * 2.0).max(30.0),
-    );
+    let size = Vec2::new((galley.size().x + 32.0).max(min_width), brand::CONTROL_H);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.13);
     let pressed = response.is_pointer_button_down_on();
     let radius = CornerRadius::same(brand::R_PILL);
 
-    // Flat fills only: bright pink for the one primary action, deep rose for a
-    // secondary one, and a borderless text button for everything else.
+    // Flat fills only: gold for the one primary action, bronze for a secondary one,
+    // and an outline for everything else.
     let (fill, text, border) = match kind {
         Pill::Primary => (
             brand::mix(brand::ACCENT, brand::ACCENT_BRIGHT, hover * 0.6),
-            Color32::from_rgb(0x1A, 0x13, 0x06),
+            brand::ON_ACCENT,
             None,
         ),
         Pill::Glass => (
-            brand::mix(brand::ROSE, brand::ACCENT, hover * 0.45),
+            brand::mix(brand::ROSE, brand::ACCENT, hover * 0.15),
             brand::INK,
             None,
         ),
@@ -71,6 +81,7 @@ pub(crate) fn pill_sized(ui: &mut Ui, label: &str, kind: Pill, min_width: f32) -
     let text_pos = rect.center() - galley.size() * 0.5;
     painter.galley(text_pos, galley, text);
 
+    control(ui, &response, egui::WidgetType::Button, label);
     response.clicked()
 }
 
@@ -78,14 +89,11 @@ pub(crate) fn pill_sized(ui: &mut Ui, label: &str, kind: Pill, min_width: f32) -
 pub(crate) fn text_link(ui: &mut Ui, label: &str) -> bool {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        brand::medium(11.5),
+        brand::medium(brand::SMALL),
         Color32::PLACEHOLDER,
     );
-    let size = Vec2::new(galley.size().x + 6.0, galley.size().y + 6.0);
+    let size = Vec2::new(galley.size().x + 8.0, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let t = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
@@ -94,19 +102,17 @@ pub(crate) fn text_link(ui: &mut Ui, label: &str) -> bool {
         galley,
         brand::mix(brand::MUTED, brand::INK, t),
     );
+    control(ui, &response, egui::WidgetType::Link, label);
     response.clicked()
 }
 
 pub(crate) fn chip(ui: &mut Ui, label: &str, active: bool) -> bool {
-    let font = brand::medium(11.5);
+    let font = brand::medium(brand::SMALL);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let size = Vec2::new(galley.size().x + 26.0, 27.0);
+    let size = Vec2::new(galley.size().x + 24.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let t = ui
         .ctx()
         .animate_bool_with_time(response.id, active, 0.16);
@@ -120,28 +126,64 @@ pub(crate) fn chip(ui: &mut Ui, label: &str, active: bool) -> bool {
         rect,
         radius,
         brand::mix(
-            brand::mix(Color32::TRANSPARENT, brand::SURFACE_RAISED, hover),
-            brand::ROSE,
+            brand::mix(brand::SURFACE_RAISED, brand::ROSE_DEEP, hover * 0.5),
+            brand::ROSE_DEEP,
             t,
         ),
     );
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0_f32, brand::mix(brand::hairline(), brand::ACCENT, t)),
+        Stroke::new(1.0_f32, brand::mix(brand::hairline(), brand::ROSE, t)),
         StrokeKind::Inside,
     );
     let color = brand::mix(brand::mix(brand::MUTED, brand::INK, hover), brand::INK, t);
     painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+    control(ui, &response, egui::WidgetType::SelectableLabel, label);
     response.clicked()
+}
+
+/// A field `width` wide, its frame included. Lines up with the buttons beside it.
+pub(crate) fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    let frame = brand::field_frame().show(ui, |ui| {
+        // The frame's own margin and rule.
+        ui.add_sized(
+            [width - 26.0, 22.0],
+            egui::TextEdit::singleline(value)
+                .frame(false)
+                .margin(Vec2::ZERO)
+                .vertical_align(egui::Align::Center)
+                .hint_text(hint),
+        )
+    });
+    if frame.inner.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            CornerRadius::same(brand::R_PILL),
+            Stroke::new(1.0_f32, brand::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    frame.inner
+}
+
+/// A slider `width` wide, its value box included. The box is centred on the rail and as
+/// wide for every value, so sliders under each other line up.
+pub(crate) fn slider(ui: &mut Ui, slider: egui::Slider<'_>, width: f32) -> Response {
+    const VALUE_W: f32 = 88.0;
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing.x = 12.0;
+        spacing.slider_width = width - VALUE_W - 12.0;
+        spacing.interact_size = Vec2::new(VALUE_W, brand::CONTROL_H);
+        ui.add(slider).on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
 }
 
 /// A round selection control, in place of egui's square checkbox.
 pub(crate) fn check(ui: &mut Ui, salt: impl std::hash::Hash, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let t = ui.ctx().animate_bool_with_time(
         egui::Id::new(("check", salt, response.id)),
         selected,
@@ -169,7 +211,7 @@ pub(crate) fn check(ui: &mut Ui, salt: impl std::hash::Hash, selected: bool) -> 
     );
     if t > 0.05 {
         let arm = 4.0 * t;
-        let dot = Stroke::new(1.7_f32, brand::mix(brand::ACCENT, Color32::WHITE, t));
+        let dot = Stroke::new(1.7_f32, brand::mix(brand::ACCENT, brand::ON_ACCENT, t));
         painter.add(egui::Shape::line(
             vec![
                 centre + Vec2::new(-arm, 0.0),
@@ -179,5 +221,6 @@ pub(crate) fn check(ui: &mut Ui, salt: impl std::hash::Hash, selected: bool) -> 
             dot,
         ));
     }
+    control(ui, &response, egui::WidgetType::Checkbox, "Select");
     response
 }

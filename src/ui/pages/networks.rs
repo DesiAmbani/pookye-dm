@@ -140,6 +140,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                                 egui::Id::new(("net", job.id, *start)),
                                 part,
                                 bar_width,
+                                brand::ACCENT,
                             );
                             ui.label(
                                 RichText::new(format!(
