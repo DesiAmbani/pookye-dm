@@ -20,6 +20,9 @@ project uses [Semantic Versioning](https://semver.org/).
   app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
   `PATH`. Loose copies beside the app or in the folder it was started from are no longer
   used.
+- The app installs `yt-dlp` and `ffmpeg` itself and checks each download's fingerprint
+  before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
+  which checked nothing, is gone.
 
 ### Fixed
 

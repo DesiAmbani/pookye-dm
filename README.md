@@ -141,8 +141,7 @@ supported system.
 ### Opening it on Windows
 
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds
-the release binary (a minute or two) and downloads `yt-dlp` and `ffmpeg` into
-`target\release\tools`; after that the launcher opens
+the release binary (a minute or two); after that the launcher opens
 `target\release\pookye-dm.exe` straight away. No terminal needed.
 
 The binary is self-contained: the logo is embedded as `assets/mark.png`, the Inter
@@ -306,17 +305,10 @@ with `ffmpeg`. Each tool is looked for in the app's own folder,
 `%LOCALAPPDATA%\PookyeDM\tools`, then in `tools` beside the executable, then on `PATH`.
 The two don't have to be in the same place.
 
-The launcher keeps them there for you: the first run of **`Run Pookye DM.cmd`** calls
-`scripts/fetch-tools.ps1`, which downloads `yt-dlp.exe` and `ffmpeg.exe` into
-`target\release\tools` if either is missing. Building with `cargo build` alone does
-not fetch them, so run the script once by hand in that case:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fetch-tools.ps1
-```
-
-The binaries are third-party builds (yt-dlp from its GitHub releases, ffmpeg from
-gyan.dev's essentials build) and are ignored by git, so the repository stays small.
+The app installs them itself into its own folder: `yt-dlp` from its GitHub releases and
+`ffmpeg` from yt-dlp's builds. Each download is checked against its published SHA-256
+fingerprint and started once before it is used. Copies you already have in the places
+above are used as they are.
 
 ## Limitations (alpha)
 
@@ -342,8 +334,7 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
   traffic from being counted a second time on the adapter carrying it.
 - The automatic proxy mode that tests free proxies against a direct connection is not
   implemented; the proxy is used whenever it is switched on and valid.
-- Video pages need `yt-dlp` and `ffmpeg`: the launcher fetches both into `tools` next
-  to `pookye-dm.exe` (or install them on `PATH`). Without them the app says
+- Video pages need `yt-dlp` and `ffmpeg` (see [Videos](#videos)). Without them the app says
   `Downloading videos needs yt-dlp and ffmpeg. Install them with: winget install yt-dlp ffmpeg`.
   Each video downloads over one network (no parallel streams), as in the original.
   Pausing a video stops it; resuming fetches that page again from the start.
