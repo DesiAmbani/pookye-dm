@@ -125,7 +125,7 @@ pub fn find_tools() -> Option<Tools> {
 }
 
 /// A child process that never flashes a console window.
-fn command(program: &Path) -> Command {
+pub(crate) fn command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
