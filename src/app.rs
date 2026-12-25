@@ -116,6 +116,8 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// Links and torrent files from outside, each waiting for its window.
+    pub(crate) opened: Vec<crate::handover::Opened>,
 }
 
 impl App {
@@ -187,6 +189,7 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            opened: Vec::new(),
         }
     }
 
