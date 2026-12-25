@@ -143,7 +143,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                             let bar_width = (ui.available_width() - 300.0).max(60.0);
                             w::segment(
                                 ui,
-                                egui::Id::new(("net", job.id, start)),
+                                egui::Id::new(("net", job.id, start, length)),
                                 part,
                                 bar_width,
                             );
