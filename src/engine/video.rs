@@ -18,12 +18,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::download::{sanitize_name, set_error, unique_path, FormatOption};
+use super::download::{sanitize_name, set_error, unique_path};
 use super::tools::{command, kill, path, Tool};
-use super::{now_secs, ProbeInfo, Progress};
+use super::{now_secs, Progress};
 
 /// Everything the video window shows about a page.
-#[allow(dead_code)] // until the video window is merged
 #[derive(Clone, Debug, Default)]
 pub struct VideoPage {
     pub title: String,
@@ -102,7 +101,7 @@ pub struct SubtitleChoice {
 
 /// The original's answer when the tools are missing.
 pub const INSTALL_HINT: &str =
-    "Downloading videos needs yt-dlp and ffmpeg. Install them with: winget install yt-dlp ffmpeg";
+    "Downloading videos needs yt-dlp and ffmpeg. Install them in Settings, under Tools.";
 
 /// Best video with sound, for a link that came without a choice.
 const FORMAT: &str = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b";
@@ -596,7 +595,6 @@ fn youtube_parts(url: &str) -> (bool, bool) {
 }
 
 /// Reads a page. Blocking; runs on a worker thread. `stop` ends it within a second.
-#[allow(dead_code)] // until the video window is merged
 pub fn read_page(url: &str, proxy: Option<&str>, stop: &AtomicBool) -> Result<VideoPage, String> {
     let url = url.trim();
     let tools = find_tools().ok_or_else(|| INSTALL_HINT.to_string())?;
@@ -726,7 +724,6 @@ fn to_png(ffmpeg: &Path, picture: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// Bytes this choice will take, when known: the share of the length for a part.
-#[allow(dead_code)] // until the video window is merged
 pub fn estimate(page: &VideoPage, choice: &VideoChoice) -> Option<u64> {
     let bytes = match choice.audio {
         Some(AudioKind::M4a) => page.audio_bytes?,
@@ -742,33 +739,6 @@ pub fn estimate(page: &VideoPage, choice: &VideoChoice) -> Option<u64> {
     };
     let share = f64::from(end.checked_sub(start)?) / page.seconds.filter(|s| *s > 0)? as f64;
     Some((bytes as f64 * share.min(1.0)) as u64)
-}
-
-/// Size and name of a video page, for the New download dialog.
-pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
-    let tools = find_tools().ok_or_else(|| INSTALL_HINT.to_string())?;
-    let value = dump(&tools, url, proxy, &["--no-playlist"], &AtomicBool::new(false))?;
-    let page = page_of(&value);
-    let formats: Vec<FormatOption> = page
-        .qualities
-        .iter()
-        .map(|quality| FormatOption {
-            id: selector(quality.height),
-            label: format!("{}p", quality.height),
-            detail: quality
-                .bytes
-                .map(super::format_bytes)
-                .unwrap_or_else(|| "size unknown".to_string()),
-            total: quality.bytes,
-        })
-        .collect();
-    Ok(ProbeInfo {
-        total: formats.first().and_then(|format| format.total).or_else(|| size_of(&value)),
-        ranges: false,
-        suggested: Some(file_name(&page.title, None)),
-        is_video: true,
-        formats,
-    })
 }
 
 /// Strips a media extension, so the name can end in the one the file will have.

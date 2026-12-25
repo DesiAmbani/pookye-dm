@@ -1,6 +1,6 @@
 //! Imports shared by the page modules.
 
-pub(super) use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense};
+pub(super) use eframe::egui::{self, Color32, CornerRadius, RichText, Sense};
 
 pub(super) use crate::actions::{self, Action};
 pub(super) use crate::engine::{self, format_bytes, format_speed, Status};

@@ -22,22 +22,12 @@ pub mod tools;
 mod video;
 
 pub use adapters::Adapter;
-pub use download::{proxy_is_valid, ProbeInfo};
+pub use download::{probe, proxy_is_valid, ProbeInfo};
 pub use manager::{Job, Manager};
-#[allow(unused_imports)] // the video window uses these
 pub use video::{
-    estimate, find_tools, is_video_url, read_page, AudioKind, Playlist, PlaylistEntry, Subtitle,
-    SubtitleChoice, VideoChoice, VideoPage, VideoQuality, INSTALL_HINT,
+    estimate, is_video_url, read_page, AudioKind, PlaylistEntry, Subtitle, SubtitleChoice,
+    VideoChoice, VideoPage,
 };
-
-/// Asks about a link: video pages go through yt-dlp, everything else is a HEAD.
-pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
-    let url = url.trim();
-    if video::is_video_url(url) {
-        return video::probe(url, proxy);
-    }
-    download::probe(url, proxy)
-}
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
