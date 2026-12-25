@@ -1,261 +1,198 @@
-//! Settings page: folder, segments, concurrency and slow mode.
+//! Settings page: folder, streams, slow mode, proxy, behaviour and tools.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use super::prelude::*;
+use super::tools;
+
+/// The widths controls share, so they line up down the page.
+const SWITCH_W: f32 = 36.0;
+const SLIDER_W: f32 = 280.0;
+
+/// Ends one row of a card and starts the next.
+fn rule(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    w::divider(ui);
+    ui.add_space(4.0);
+}
+
+fn toggle(ui: &mut egui::Ui, title: &str, explain: &str, on: &mut bool) -> bool {
+    setting(ui, title, explain, SWITCH_W, |ui| {
+        let clicked = w::switch(ui, *on).clicked();
+        *on ^= clicked;
+        clicked
+    })
+}
 
 pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
-    page_heading(ui, "Settings", "Where downloads go and how hard they push.");
-    ui.add_space(14.0);
+    page_heading(ui, "Settings", "Where downloads go and how hard they push");
+    ui.add_space(16.0);
     let mut changed = false;
-    let mut tray_changed = false;
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            card(ui, |ui| {
-                ui.label(
-                    RichText::new("Storage")
-                        .font(brand::medium(13.5))
-                        .color(brand::INK),
-                );
-                ui.add_space(6.0);
-                ui.label(RichText::new("Download folder").size(10.8).color(brand::DIM));
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-                    .stroke(egui::Stroke::new(1.0_f32, brand::hairline()))
-                    .corner_radius(CornerRadius::same(brand::R_PILL))
-                    .inner_margin(Margin::symmetric(12, 4))
-                    .show(ui, |ui| {
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.settings.folder)
-                                    .frame(false)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    });
-                ui.label(
-                    RichText::new("Downloads run from this folder. Missing folders are created.")
-                        .size(10.2)
-                        .color(brand::DIM),
-                );
-            });
-
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                ui.label(
-                    RichText::new("Performance")
-                        .font(brand::medium(13.5))
-                        .color(brand::INK),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Segments per network")
-                        .size(10.8)
-                        .color(brand::DIM),
-                );
-                if ui
-                    .add(egui::Slider::new(&mut app.settings.connections, 1..=32))
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{} parallel connections on each selected network. Use one for servers that block parallel requests.",
-                        app.settings.connections
-                    ))
-                    .size(10.2)
-                    .color(brand::DIM),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Downloads at once")
-                        .size(10.8)
-                        .color(brand::DIM),
-                );
-                if ui
-                    .add(egui::Slider::new(&mut app.settings.max_concurrent, 1..=10))
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(
-                            RichText::new("Slow mode")
-                                .font(brand::medium(13.5))
-                                .color(brand::INK),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Holds every download to one gentle speed, for a call or a game.",
-                            )
-                            .size(10.4)
-                            .color(brand::DIM),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w::switch(ui, app.settings.slow_mode).clicked() {
-                            app.settings.slow_mode = !app.settings.slow_mode;
-                            changed = true;
-                        }
-                    });
-                });
-                if app.settings.slow_mode {
-                    ui.add_space(6.0);
-                    let mut mb = app.settings.slow_mode_speed as f64 / (1024.0 * 1024.0);
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut mb, 0.25..=20.0)
-                                .suffix(" MB/s")
-                                .fixed_decimals(2),
-                        )
-                        .changed()
-                    {
-                        app.settings.slow_mode_speed = (mb * 1024.0 * 1024.0) as usize;
-                        changed = true;
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                ui.label(
-                    RichText::new("Behaviour")
-                        .font(brand::medium(13.5))
-                        .color(brand::INK),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(
-                            RichText::new("Close to the tray")
-                                .font(brand::medium(12.0))
-                                .color(brand::INK),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Closing the window hides it, and downloads plus the browser bridge keep running.",
-                            )
-                            .size(10.2)
-                            .color(brand::DIM),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w::switch(ui, app.settings.close_to_tray).clicked() {
-                            app.settings.close_to_tray = !app.settings.close_to_tray;
-                            tray_changed = true;
-                            changed = true;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                w::divider(ui);
-                ui.add_space(6.0);
-                if ui
-                    .checkbox(
-                        &mut app.settings.clipboard,
-                        "Watch the clipboard for copied links",
-                    )
-                    .changed()
-                {
-                    if app.settings.clipboard && app.clipboard.is_none() {
-                        app.clipboard = arboard::Clipboard::new().ok();
-                    }
-                    changed = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} entries in history",
-                            app.settings.history.len()
-                        ))
-                        .size(10.8)
-                        .color(brand::DIM),
-                    );
-                    if !app.settings.history.is_empty() && pill(ui, "Clear history", Pill::Quiet) {
-                        app.settings.history.clear();
-                        changed = true;
-                    }
-                });
-            });
-
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(
-                            RichText::new("Proxy")
-                                .font(brand::medium(13.5))
-                                .color(brand::INK),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Your own SOCKS5 or HTTP proxy, for the next downloads. Everything goes through it, so use one you trust.",
-                            )
-                            .size(10.4)
-                            .color(brand::DIM),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w::switch(ui, app.settings.proxy_on).clicked() {
-                            app.settings.proxy_on = !app.settings.proxy_on;
-                            changed = true;
-                        }
-                    });
-                });
-                if app.settings.proxy_on {
-                    ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-                        .stroke(egui::Stroke::new(1.0_f32, brand::hairline()))
-                        .corner_radius(CornerRadius::same(brand::R_PILL))
-                        .inner_margin(Margin::symmetric(12, 4))
-                        .show(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut app.settings.proxy)
-                                        .frame(false)
-                                        .hint_text("socks5://10.0.0.1:1080")
-                                        .desired_width(f32::INFINITY),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        });
-                    let (line, colour) = match engine::proxy_is_valid(&app.settings.proxy) {
-                        Ok(()) => (
-                            "Downloads start through this proxy.".to_string(),
-                            brand::DIM,
-                        ),
-                        Err(message) => (message, brand::ACCENT_BRIGHT),
-                    };
-                    ui.label(RichText::new(line).size(10.2).color(colour));
-                }
-            });
-
-            if changed {
-                app.apply_limits();
-            }
-            if tray_changed {
-                app.sync_tray();
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Settings are saved automatically.")
-                    .size(10.2)
-                    .color(brand::DIM),
+    page_scroll(ui, |ui| {
+        card(ui, |ui| {
+            w::card_title(ui, "Downloads");
+            ui.add_space(4.0);
+            changed |= folder(app, ui);
+            rule(ui);
+            changed |= setting(
+                ui,
+                "Streams per network",
+                "Parallel connections on each network. Use one for sites that block more",
+                SLIDER_W,
+                |ui| {
+                    let range = egui::Slider::new(&mut app.settings.connections, 1..=32);
+                    w::slider(ui, range, SLIDER_W).changed()
+                },
+            );
+            rule(ui);
+            changed |= setting(
+                ui,
+                "Downloads at once",
+                "The rest wait their turn",
+                SLIDER_W,
+                |ui| {
+                    let range = egui::Slider::new(&mut app.settings.max_concurrent, 1..=10);
+                    w::slider(ui, range, SLIDER_W).changed()
+                },
             );
         });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            w::card_title(ui, "Connection");
+            ui.add_space(4.0);
+            changed |= toggle(
+                ui,
+                "Slow mode",
+                "Holds all downloads to one gentle speed, for a call or a game",
+                &mut app.settings.slow_mode,
+            );
+            if app.settings.slow_mode {
+                let mut mb = app.settings.slow_mode_speed as f64 / (1024.0 * 1024.0);
+                changed |= setting(ui, "Slow mode speed", "Shared by every download", SLIDER_W, |ui| {
+                    let range = egui::Slider::new(&mut mb, 0.25..=20.0)
+                        .suffix(" MB/s")
+                        .fixed_decimals(2);
+                    let moved = w::slider(ui, range, SLIDER_W).changed();
+                    if moved {
+                        app.settings.slow_mode_speed = (mb * 1024.0 * 1024.0) as usize;
+                    }
+                    moved
+                });
+            }
+            rule(ui);
+            changed |= toggle(
+                ui,
+                "Proxy",
+                "Your own SOCKS5 or HTTP proxy, for the next downloads. Everything goes through it, so use one you trust",
+                &mut app.settings.proxy_on,
+            );
+            if app.settings.proxy_on {
+                let width = ui.available_width();
+                changed |= w::field(ui, &mut app.settings.proxy, "socks5://10.0.0.1:1080", width)
+                    .changed();
+                match engine::proxy_is_valid(&app.settings.proxy) {
+                    Ok(()) => {
+                        hint(ui, "Downloads start through this proxy");
+                    }
+                    Err(message) => {
+                        ui.label(RichText::new(message).size(brand::SMALL).color(brand::BAD));
+                    }
+                }
+            }
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            w::card_title(ui, "App");
+            ui.add_space(4.0);
+            if toggle(
+                ui,
+                "Close to the tray",
+                "Closing the window hides it, and downloads and the browser extension keep working",
+                &mut app.settings.close_to_tray,
+            ) {
+                app.sync_tray();
+                changed = true;
+            }
+            rule(ui);
+            if toggle(
+                ui,
+                "Watch the clipboard",
+                "Offers a link you copied in the paste bar",
+                &mut app.settings.clipboard,
+            ) {
+                if app.settings.clipboard && app.clipboard.is_none() {
+                    app.clipboard = arboard::Clipboard::new().ok();
+                }
+                changed = true;
+            }
+            rule(ui);
+            let kept = match app.settings.history.len() {
+                0 => "Empty".to_string(),
+                1 => "1 finished download is remembered".to_string(),
+                count => format!("{count} finished downloads are remembered"),
+            };
+            setting(ui, "History", &kept, 128.0, |ui| {
+                if !app.settings.history.is_empty() && pill(ui, "Clear history", Pill::Quiet) {
+                    app.settings.history.clear();
+                    changed = true;
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| tools::card(app, ui));
+        ui.add_space(12.0);
+        hint(ui, "Changes are saved as you make them");
+    });
+
+    if changed {
+        app.apply_limits();
+    }
+}
+
+type Choosing = Arc<Mutex<Option<Receiver<Option<PathBuf>>>>>;
+
+/// The folder field with Browse beside it. True when the folder changed.
+fn folder(app: &mut App, ui: &mut egui::Ui) -> bool {
+    // The Windows dialog that is open, if any; its answer arrives on another frame.
+    let choosing: Choosing =
+        ui.data_mut(|data| data.get_temp_mut_or_default::<Choosing>(egui::Id::new("folder")).clone());
+    let Ok(mut choosing) = choosing.lock() else {
+        return false;
+    };
+    let mut changed = false;
+    let answer = choosing.as_ref().map(|answer| answer.try_recv());
+    match answer {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(answer) => {
+            *choosing = None;
+            if let Ok(Some(folder)) = answer {
+                app.settings.folder = folder.display().to_string();
+                changed = true;
+            }
+        }
+    }
+
+    ui.label(
+        RichText::new("Download folder")
+            .font(brand::medium(brand::BODY))
+            .color(brand::INK),
+    );
+    ui.horizontal(|ui| {
+        const BROWSE_W: f32 = 88.0;
+        let width = ui.available_width() - BROWSE_W - ui.spacing().item_spacing.x;
+        changed |= w::field(ui, &mut app.settings.folder, "Your Downloads folder", width).changed();
+        if w::pill_sized(ui, "Browse", Pill::Quiet, BROWSE_W) && choosing.is_none() {
+            let owner = app.window.as_ref().map_or(0, |window| window.handle());
+            let start = Path::new(app.settings.folder.trim());
+            *choosing = Some(crate::picker::pick_folder(owner, start));
+        }
+    });
+    hint(ui, "A folder that is missing is created");
+    changed
 }

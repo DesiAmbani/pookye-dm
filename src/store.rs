@@ -1,10 +1,8 @@
 //! Persistent settings and download history.
 //!
-//! The shape mirrors the original application's `settings.json` so the same
-//! concepts exist here: one destination, downloads at once, a hard speed limit,
-//! a slow mode, a weekly schedule, proxy and system-wide toggles. Fields the
-//! engine cannot honour yet are still stored, so toggling them later needs no
-//! migration.
+//! One destination, downloads at once, a hard speed limit, a slow mode, a weekly
+//! schedule and a proxy. A field an older version wrote and this one does not know
+//! is skipped, so old files keep loading.
 
 use std::path::{Path, PathBuf};
 
@@ -306,19 +304,12 @@ fn default_true() -> bool {
     true
 }
 
-fn default_theme() -> String {
-    "system".to_string()
-}
-
 fn default_slow_mode_speed() -> usize {
     2 * 1024 * 1024
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
-    /// `system`, `light` or `dark`.
-    #[serde(default = "default_theme")]
-    pub theme: String,
     /// Where downloads are written.
     #[serde(default = "default_folder")]
     pub folder: String,
@@ -347,25 +338,13 @@ pub struct Settings {
     /// Closing the window keeps the app in the tray.
     #[serde(default)]
     pub close_to_tray: bool,
-    /// Route every app's traffic, not just ours.
-    #[serde(default)]
-    pub system_mode: bool,
     #[serde(default)]
     pub proxy_on: bool,
     #[serde(default)]
     pub proxy: String,
-    #[serde(default)]
-    pub proxy_auto: bool,
-    #[serde(default)]
-    pub usb_tether: bool,
-    #[serde(default)]
-    pub guide_done: bool,
     /// Watch the clipboard for copied links.
     #[serde(default = "default_true")]
     pub clipboard: bool,
-    /// Legacy field from before the interface was rebuilt; kept so old settings load.
-    #[serde(default)]
-    pub category: Option<String>,
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
 }
@@ -373,7 +352,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: default_theme(),
             folder: default_folder(),
             connections: default_connections(),
             max_concurrent: default_concurrent(),
@@ -383,14 +361,9 @@ impl Default for Settings {
             schedule: Schedule::default(),
             networks_off: Vec::new(),
             close_to_tray: false,
-            system_mode: false,
             proxy_on: false,
             proxy: String::new(),
-            proxy_auto: false,
-            usb_tether: false,
-            guide_done: false,
             clipboard: true,
-            category: None,
             history: Vec::new(),
         }
     }
@@ -548,6 +521,22 @@ mod tests {
         settings.fill_history_folders();
         assert_eq!(settings.history[0].folder, "D:\\Downloads");
         assert_eq!(settings.history[0].referer, None);
+    }
+
+    #[test]
+    fn settings_from_an_older_version_still_load() {
+        let old = r#"{
+            "theme": "light", "folder": "D:\\Files", "connections": 4, "system_mode": true,
+            "proxy_on": true, "proxy": "socks5://10.0.0.1:1080", "proxy_auto": true,
+            "usb_tether": true, "guide_done": true, "category": "Video"
+        }"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.folder, "D:\\Files");
+        assert_eq!(settings.connections, 4);
+        assert_eq!(settings.active_proxy().as_deref(), Some("socks5://10.0.0.1:1080"));
+        // Not in that file, so they start with their defaults.
+        assert!(settings.clipboard);
+        assert_eq!(settings.max_concurrent, 3);
     }
 
     #[test]

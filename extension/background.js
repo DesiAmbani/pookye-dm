@@ -81,6 +81,15 @@ async function handOff(url, fileName, referer) {
 // Downloads started by this extension itself must not be captured again.
 const ownUrls = new Set();
 
+// The switch in the popup. On until it is turned off, also when it can't be read.
+async function sendsDownloads() {
+  try {
+    return (await chrome.storage.local.get({ sendDownloads: true })).sendDownloads !== false;
+  } catch {
+    return true;
+  }
+}
+
 async function capture(item, suggest) {
   if (ownUrls.delete(item.url)) {
     suggest();
@@ -91,6 +100,10 @@ async function capture(item, suggest) {
     return;
   }
   if (!/^https?:\/\//i.test(item.url ?? "")) {
+    suggest();
+    return;
+  }
+  if (!(await sendsDownloads())) {
     suggest();
     return;
   }

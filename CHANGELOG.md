@@ -27,6 +27,14 @@ project uses [Semantic Versioning](https://semver.org/).
   only a part of it, and with subtitles inside it or in a file beside it. Playlists are
   read too, up to 500 videos. The proxy setting now counts for video pages as well.
 
+- **A colour per network**: the Networks page shows each network in its own colour, the
+  same for every download.
+- **Tools** in the settings lists yt-dlp, ffmpeg, Deno and MuPDF with their versions, and
+  installs or updates each one.
+- **Browse** in the settings chooses the download folder.
+- The browser extension has a switch, **Send downloads to Pookye**. Off means the browser
+  keeps its downloads; the right-click entry still works.
+
 ### Changed
 
 - Streams share the work. One that runs out takes over part of the slowest remaining
@@ -46,6 +54,12 @@ project uses [Semantic Versioning](https://semver.org/).
 - The strip under a download draws each piece in the colour of the network that fetched
   it, with a legend when more than one took part. The sidebar's dots use the same colours.
 - New download, the time left and slow mode stay in place while the sidebar scrolls.
+- Hints in empty fields are dimmer than typed text, labels are easier to read, and figures
+  have a fixed width so they line up.
+- The settings are grouped, and those that did nothing are gone. Older settings files
+  still load.
+- The extension's popup and icons have the app's black and gold.
+
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
 - `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
@@ -68,6 +82,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - Two videos started in the same second no longer share a working folder, where one could
   delete the other's file. A video that was stopped while being finished no longer
   appears in the folder after all.
+- Figures on the Networks page no longer lie on the bars, long names stay inside the
+  window, and a finished download shows no speed.
+
 - When a connection breaks on a site without resume support, the rest of the file is no
   longer written in the wrong place. The download starts over from zero, and fails with
   a reason if the connection keeps breaking. A site that gives no size and ends the

@@ -121,9 +121,9 @@ with a queue, per-connection telemetry and a browser handoff.
 | --- | --- |
 | **Downloads** | Paste bar, search and category filters, download rows with per-stream bars, batch actions |
 | **Speed** | System-wide limit, presets, the PC's network chart and each download's share |
-| **Networks** | Contribution per network, then per connection: range, bytes and completion |
+| **Networks** | What each network fetched, in its own colour, then the pieces still being fetched |
 | **Schedule** | Concurrency limit and the waiting queue, with *Start now* |
-| **Settings** | Folder, segments per network, concurrency, clipboard watch, history |
+| **Settings** | Folder, streams per network, concurrency, slow mode, proxy, clipboard watch, history, tools |
 | **Arcade** | Tetris, Snake and Pac-Man, played with the arrow keys or WASD |
 | **About** | Version, licence, source and lineage |
 
@@ -196,7 +196,7 @@ Stored in `%APPDATA%\PookyeDM\settings.json`.
 | Option | Default | Description |
 | --- | --- | --- |
 | Download folder | your Downloads folder | Where files are written |
-| Segments per network | 8 | Parallel connections on each selected network (1 = safe, no splitting) |
+| Streams per network | 8 | Parallel connections on each selected network (1 = safe, no splitting) |
 | Networks left out | none | Adapters the sidebar switched off for new downloads; while empty, the default route carries them |
 | Downloads at once | 3 | Concurrent downloads (1–10) |
 | Speed limit | 0 (unlimited) | System-wide cap in KB/s |
@@ -212,6 +212,9 @@ Stored in `%APPDATA%\PookyeDM\settings.json`.
 2. Choose **Load unpacked** and select the `extension` folder.
 3. Start Pookye DM. Browser downloads are handed over, and right-clicking a link
    offers *Download with Pookye DM*.
+
+The popup has one switch, *Send downloads to Pookye*. Off means the browser keeps its
+downloads; the right-click entry still works.
 
 The extension talks to the app on `127.0.0.1:19330`, falling back to `19331`/`19332`
 if that port is taken.
@@ -260,7 +263,8 @@ Sampled from the logo and weighted 60 / 30 / 10 across the UI:
 | Hairline | `#2D2A24` |
 | Primary text | `#F6F2E8` |
 | Secondary text | `#C4B9A4` |
-| Labels, hints | `#8C8270` |
+| Labels, hints | `#958B78` |
+| Networks, in the order of the adapters | `#D9B473` `#8AA8C4` `#72B3A0` `#B58BA6` `#A3B06A` `#BC8560` |
 
 ## Project layout
 
@@ -314,7 +318,7 @@ build.rs                    icon, name and version in the Windows program file
 
 assets/logo.svg             vector brand mark, traced from the original artwork
 assets/mark.png             embedded mark, used by the app and the README
-assets/fonts/               Inter 400/500/600, embedded into the binary
+assets/fonts/               Inter 400/500/600 with its fixed-width figures as the default, embedded into the binary
 extension/                  Manifest V3 browser handoff extension
 installer/pookye.iss        the installer (Inno Setup)
 .github/workflows/build.yml tests, installer and portable copy on real Windows
@@ -332,6 +336,12 @@ limit, browser interception and per-connection telemetry — follows
 [QDM · PBhadoo/QDM](https://github.com/PBhadoo/QDM), which is MIT licensed. Pookye DM
 is an independent Rust implementation: the engine, UI, local API and extension were
 written from scratch for this project, with the logo's palette as the visual identity.
+
+## Acknowledgements
+
+The interface was polished with [unslop](https://heydamir.design/unslop) by Damir
+Sokolovsky ([@heydamir](https://x.com/heydamir)), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Videos
 
