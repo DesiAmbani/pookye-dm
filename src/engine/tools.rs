@@ -19,8 +19,7 @@ use reqwest::blocking::Client;
 use reqwest::header::RANGE;
 use ring::digest::{Context, SHA256};
 
-use super::download::client;
-use super::CHUNK;
+use super::{CHUNK, USER_AGENT_VALUE};
 
 /// The reason an install that was stopped ends with.
 const STOPPED: &str = "Stopped";
@@ -32,6 +31,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// The first start of a program can be slow while Windows scans it.
 const START_LIMIT: Duration = Duration::from_secs(60);
 const UNPACK_LIMIT: Duration = Duration::from_secs(600);
+/// How long something that holds a new file is waited for.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
 // Deno is first asked for by the YouTube window and MuPDF by the converter (task 2).
 #[allow(dead_code)]
@@ -182,7 +183,7 @@ fn version_of(tool: Tool, program: &Path, stop: &AtomicBool) -> Option<String> {
         Tool::Ffmpeg => "-version",
         Tool::Mupdf => "-v",
     };
-    let mut child = patiently(|| command(program).arg(flag).spawn()).ok()?;
+    let mut child = patiently(stop, || command(program).arg(flag).spawn()).ok()?;
     if !succeeds(&mut child, START_LIMIT, stop) {
         return None;
     }
@@ -213,12 +214,19 @@ pub(crate) fn command(program: &Path) -> Command {
     cmd
 }
 
+/// One of Windows' own programs, by full path so that no other one is started.
+#[cfg(windows)]
+fn system_program(name: &str) -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(windows).join("System32").join(name)
+}
+
 pub(crate) fn kill(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill")
+        let _ = Command::new(system_program("taskkill.exe"))
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())
@@ -310,13 +318,14 @@ impl Installing {
 #[allow(dead_code)] // The converter's window (task 4) starts it.
 pub fn install(tools: &[Tool], proxy: Option<String>) -> Arc<Installing> {
     let jobs = tools.iter().map(|tool| (*tool, source(*tool))).collect();
-    install_into(own_folder(), jobs, proxy)
+    install_into(own_folder(), jobs, proxy, true)
 }
 
 fn install_into(
     folder: Option<PathBuf>,
     jobs: Vec<(Tool, Source)>,
     proxy: Option<String>,
+    https_only: bool,
 ) -> Arc<Installing> {
     let installing = Arc::new(Installing {
         state: Mutex::new(State {
@@ -330,7 +339,8 @@ fn install_into(
     });
     let shared = installing.clone();
     thread::spawn(move || {
-        let result = install_all(folder, &jobs, proxy.as_deref(), &shared);
+        let result = client(proxy.as_deref(), https_only)
+            .and_then(|client| install_all(folder, &jobs, &client, &shared));
         let mut state = shared.state();
         state.tool = None;
         state.result = Some(result);
@@ -338,23 +348,39 @@ fn install_into(
     installing
 }
 
+/// `https_only` also refuses a redirect to a plain http address.
+fn client(proxy: Option<&str>, https_only: bool) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .user_agent(USER_AGENT_VALUE)
+        .https_only(https_only)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120));
+    if let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty()) {
+        let proxy = reqwest::Proxy::all(proxy)
+            .map_err(|e| format!("That proxy couldn't be used: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Couldn't start the HTTP client: {e}"))
+}
+
 fn install_all(
     folder: Option<PathBuf>,
     jobs: &[(Tool, Source)],
-    proxy: Option<&str>,
+    client: &Client,
     installing: &Installing,
 ) -> Result<(), String> {
     let folder = folder.ok_or("This user has no folder where programs can be kept")?;
     fs::create_dir_all(&folder).map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;
     clear_leftovers(&folder);
-    let client = client(proxy)?;
     for (tool, source) in jobs {
         {
             let mut state = installing.state();
             state.tool = Some(*tool);
             state.part = 0.0;
         }
-        install_one(*tool, source, &folder, &client, installing)?;
+        install_one(*tool, source, &folder, client, installing)?;
         let mut state = installing.state();
         state.tool = None;
         state.before += tool.megabytes();
@@ -366,21 +392,40 @@ const WORK_PREFIX: &str = "new-";
 
 /// The folder one install works in. It is new, so no other install (nor another copy of
 /// the app) writes there between the check and the move, and it goes away with the install.
-struct Work(PathBuf);
+struct Work {
+    dir: PathBuf,
+    /// Where the finished tool goes.
+    place: PathBuf,
+}
 
 impl Work {
-    fn new(folder: &Path) -> io::Result<Self> {
+    fn new(folder: &Path, tool: Tool) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let name = format!("{WORK_PREFIX}{}-{}", std::process::id(), now.as_nanos());
         let dir = folder.join(name);
         fs::create_dir(&dir)?;
-        Ok(Self(dir))
+        Ok(Self {
+            dir,
+            place: folder.join(tool.program()),
+        })
+    }
+
+    /// Where the tool from before waits while the new one moves in.
+    fn old(&self) -> PathBuf {
+        self.dir.join("old")
     }
 }
 
 impl Drop for Work {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Neither the new tool nor the old one could be moved in: this is the last copy.
+        if self.old().exists() && !self.place.exists() {
+            return;
+        }
+        let _ = patiently(&AtomicBool::new(false), || match fs::remove_dir_all(&self.dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        });
     }
 }
 
@@ -412,10 +457,10 @@ fn install_one(
     let name = tool.name();
     let unsaved = |e: io::Error| format!("Couldn't save {name}: {e}");
     let changed = || format!("{name} doesn't match its published fingerprint, so it was not installed");
-    let work = Work::new(folder).map_err(unsaved)?;
-    let download = work.0.join("download");
-    let unpacked = work.0.join("unpacked");
-    let ready = work.0.join("ready");
+    let work = Work::new(folder, tool).map_err(unsaved)?;
+    let download = work.dir.join("download");
+    let unpacked = work.dir.join("unpacked");
+    let ready = work.dir.join("ready");
     let program = ready.join(source.program);
     let pinned = matches!(source.check, Check::Program(_));
 
@@ -478,7 +523,7 @@ fn install_one(
     if !starts {
         return Err(format!("{name} was downloaded but doesn't start on this PC"));
     }
-    swap(tool, &ready, &folder.join(tool.program()), &work.0.join("old"))
+    swap(tool, &ready, &work.place, &work.old())
 }
 
 /// Passes an answer's bytes to `take` as they arrive, with the size it announced. The
@@ -616,9 +661,7 @@ fn hash_file(path: &Path) -> io::Result<String> {
 /// unpacking ended in an error.
 fn unpack(into: &Path, stop: &AtomicBool) -> Result<bool, String> {
     #[cfg(windows)]
-    let tar = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows has no SystemRoot")?)
-        .join("System32")
-        .join("tar.exe");
+    let tar = system_program("tar.exe");
     #[cfg(not(windows))]
     let tar = PathBuf::from("bsdtar");
     let mut child = command(&tar)
@@ -632,20 +675,26 @@ fn unpack(into: &Path, stop: &AtomicBool) -> Result<bool, String> {
     Ok(succeeds(&mut child, UNPACK_LIMIT, stop))
 }
 
-/// Tries for a second: a new file can be held for a moment, by a virus scanner on Windows
-/// or by another program that is just starting on Linux.
-fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    for _ in 0..10 {
+/// Tries again for a while: a new file can be held for a moment, by a virus scanner on
+/// Windows or by another program that is just starting on Linux.
+fn patiently<T>(stop: &AtomicBool, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let started = Instant::now();
+    loop {
         match attempt() {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => thread::sleep(Duration::from_millis(100)),
+            Err(e)
+                if e.kind() != io::ErrorKind::NotFound
+                    && !stop.load(Ordering::Relaxed)
+                    && started.elapsed() < PATIENCE =>
+            {
+                thread::sleep(TICK);
+            }
             done => return done,
         }
     }
-    attempt()
 }
 
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    patiently(|| fs::rename(from, to))
+    patiently(&AtomicBool::new(false), || fs::rename(from, to))
 }
 
 /// Moves a finished tool to its place, with the old one put aside first.
@@ -745,7 +794,7 @@ mod tests {
     }
 
     fn begin(folder: &Folder, source: Source) -> Arc<Installing> {
-        install_into(Some(folder.0.clone()), vec![(Tool::YtDlp, source)], None)
+        install_into(Some(folder.0.clone()), vec![(Tool::YtDlp, source)], None, false)
     }
 
     fn end(installing: &Installing) -> Result<(), String> {
@@ -840,6 +889,40 @@ mod tests {
         let _connection = silent.accept().expect("the request");
         stop_now(&installing);
         assert_eq!(folder.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_real_install_refuses_plain_http() {
+        for tool in [Tool::YtDlp, Tool::Ffmpeg, Tool::Deno, Tool::Mupdf] {
+            let source = source(tool);
+            assert!(source.url.starts_with("https://"));
+            assert!(!matches!(source.check, Check::Listed(list) if !list.starts_with("https://")));
+        }
+        let data = sample(100);
+        let (list, file) = (list_for(&data), serve(&data, |_| Reply::Whole));
+        let folder = Folder::new("plain");
+        let jobs = vec![(Tool::YtDlp, listed(&list, &file, Holds::Program))];
+        assert!(end(&install_into(Some(folder.0.clone()), jobs, None, true)).is_err());
+        assert_eq!(list.hits.load(Ordering::SeqCst), 0);
+        assert_eq!(file.hits.load(Ordering::SeqCst), 0);
+        assert_eq!(folder.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_last_copy_of_a_tool_is_never_deleted() {
+        let folder = Folder::new("last");
+        let work = Work::new(&folder.0, Tool::Ffmpeg).expect("a work folder");
+        let old = work.old();
+        fs::create_dir(&old).expect("the old tool");
+        drop(work);
+        assert!(old.exists(), "nothing is in place, so the old copy stays");
+
+        let work = Work::new(&folder.0, Tool::Ffmpeg).expect("a work folder");
+        let old = work.old();
+        fs::create_dir(&old).expect("the old tool");
+        fs::create_dir(folder.0.join("ffmpeg")).expect("the new tool");
+        drop(work);
+        assert!(!old.exists(), "the new copy is in place");
     }
 
     #[test]
