@@ -13,9 +13,14 @@ project uses [Semantic Versioning](https://semver.org/).
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
+- **An installer**: Pookye DM installs for one person, without administrator rights, with
+  a Start menu entry and an uninstaller that keeps the settings unless told otherwise.
+  There is a portable copy too.
+- The program file carries the app's icon, name and version.
 
 ### Changed
 
+- The app opens without a console window behind it.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
 

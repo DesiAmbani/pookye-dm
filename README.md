@@ -15,8 +15,7 @@ with a queue, per-connection telemetry and a browser handoff.
 
 ---
 
-> **Alpha:** `0.1.0-alpha.2` is a source release. Build it with the tools below;
-> there are no prebuilt binaries yet. APIs, storage format and UI may still change.
+> **Alpha:** APIs, storage format and UI may still change.
 
 ## Features
 
@@ -122,6 +121,28 @@ with a queue, per-connection telemetry and a browser handoff.
 | **Settings** | Folder, segments per network, concurrency, clipboard watch, history |
 | **Arcade** | Tetris, Snake and Pac-Man, played with the arrow keys or WASD |
 | **About** | Version, licence, source and lineage |
+
+## Install
+
+Get `PookyeDM-setup-<version>.exe` from the
+[releases](https://github.com/DesiAmbani/pookye-dm/releases) and open it. It installs
+for you alone, into `%LOCALAPPDATA%\Programs\Pookye DM`, and needs no administrator
+rights. The browser extension is in the `extension` folder there.
+
+**"Windows protected your PC"** can appear because the installer is not signed. Choose
+**More info**, then **Run anyway**. To be sure of the file first, compare the answer of
+`certutil -hashfile <file> SHA256` with `SHA256SUMS` in the same release.
+
+- **Portable copy:** unpack `PookyeDM-portable-<version>.zip` anywhere and open
+  `pookye-dm.exe`. It keeps its settings in the same place as an installed copy.
+- **Installing over an older version** keeps settings, history and unfinished downloads.
+  A running copy has to be closed first; the installer asks.
+- **Uninstall** from Windows *Settings → Apps*. That removes the program and the tools it
+  downloaded, and asks before it removes settings and history. Your downloads stay.
+
+Releases with these files start after `0.1.0-alpha.2`. Until then, every
+[build](https://github.com/DesiAmbani/pookye-dm/actions/workflows/build.yml) offers them
+to anyone signed in to GitHub.
 
 ## Build from source
 
@@ -284,11 +305,14 @@ src/api.rs                  loopback JSON API (ping / add / confirm / jobs / sho
 src/single.rs               one copy at a time: a second one brings the first forward
 src/store.rs                settings and history persistence
 src/actions.rs              row and batch actions applied after drawing
+build.rs                    icon, name and version in the Windows program file
 
 assets/logo.svg             vector brand mark, traced from the original artwork
 assets/mark.png             embedded mark, used by the app and the README
 assets/fonts/               Inter 400/500/600, embedded into the binary
 extension/                  Manifest V3 browser handoff extension
+installer/pookye.iss        the installer (Inno Setup)
+.github/workflows/build.yml tests, installer and portable copy on real Windows
 Run Pookye DM.cmd           double-click launcher for Windows
 ```
 
