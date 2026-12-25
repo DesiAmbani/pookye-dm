@@ -11,6 +11,7 @@ mod actions;
 mod api;
 mod app;
 mod engine;
+mod handover;
 mod netstat;
 mod notify;
 mod picker;
@@ -32,10 +33,11 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let opened = handover::from_args(std::env::args_os());
     // The first copy may be closing, or not listening yet, so this tries for a while.
     let started = Instant::now();
     while !single::claim() {
-        if single::ask_to_show() || started.elapsed() >= Duration::from_secs(3) {
+        if single::ask_to_show(opened.as_ref()) || started.elapsed() >= Duration::from_secs(3) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -65,7 +67,11 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "Pookye Download Manager",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, settings, bridge)))),
+        Box::new(move |cc| {
+            let mut app = App::new(cc, settings, bridge);
+            app.opened.extend(opened);
+            Ok(Box::new(app))
+        }),
     );
     update::finish();
     result

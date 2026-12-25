@@ -125,15 +125,32 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({
       id: "pookye-download-link",
       title: "Download with Pookye DM",
+      // For every link: a pattern can't name magnet links, so the click is checked.
       contexts: ["link"],
-      targetUrlPatterns: ["http://*/*", "https://*/*"],
     });
   });
 });
 
+// Opens the torrent window; the app checks the link itself.
+async function openMagnet(url) {
+  const port = await findApp();
+  if (port === null) return;
+  try {
+    await fetch(`http://127.0.0.1:${port}/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ open: url }),
+      signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
+    });
+  } catch {
+    // The app went away meanwhile.
+  }
+}
+
 chrome.contextMenus.onClicked.addListener((info) => {
   if (info.menuItemId === "pookye-download-link" && info.linkUrl) {
-    void handOff(info.linkUrl, undefined, info.pageUrl);
+    if (/^magnet:/i.test(info.linkUrl)) void openMagnet(info.linkUrl);
+    else void handOff(info.linkUrl, undefined, info.pageUrl);
   }
 });
 

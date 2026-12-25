@@ -127,6 +127,27 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                 changed = true;
             }
             rule(ui);
+            if toggle(
+                ui,
+                "Open magnet links and torrent files",
+                "A click on one in Windows or the browser opens it in Pookye",
+                &mut app.settings.open_torrents,
+            ) {
+                changed = true;
+                match crate::handover::register(app.settings.open_torrents) {
+                    // Another program has them, and only the person may change that.
+                    Ok(true) => {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("ms-settings:defaultapps"));
+                        app.notify("Choose Pookye for magnet links in the window that opens.", false);
+                    }
+                    Ok(false) => {}
+                    Err(reason) => {
+                        app.settings.open_torrents = false;
+                        app.notify(reason, true);
+                    }
+                }
+            }
+            rule(ui);
             changed |= toggle(
                 ui,
                 "Check for updates",

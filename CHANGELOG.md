@@ -20,6 +20,13 @@ project uses [Semantic Versioning](https://semver.org/).
   a Start menu entry and an uninstaller that keeps the settings unless told otherwise.
   There is a portable copy too.
 - The program file carries the app's icon, name and version.
+- **Torrents**: a pasted magnet link, or a `.torrent` file that is dropped, opened or
+  downloaded, opens a window with the files in it to tick. The download then has the same
+  queue, limits, pause and restart as any other. Pieces are shared with others only while
+  it runs, at most 1 MB a second. It uses aria2, which the app installs. Torrents don't
+  start while a proxy is on, because they can't go through it.
+- A switch in the settings opens magnet links and torrent files from Windows and the
+  browser in Pookye, and the extension's right-click entry works on magnet links.
 - **Updates**: once a day the app asks GitHub for a newer version, and says so in the bar
   at the bottom. The About page downloads it, checks its fingerprint and installs it when
   you say so. A portable copy opens the download page. The check can be turned off.
@@ -78,6 +85,10 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- When a site never says how long a file is, one part of it is no longer taken for all of
+  it, and an empty file no longer fails.
+- A download that has finished no longer comes back as unfinished after the app is killed.
+- Reasons for a failed download are in plain words, and long ones stay inside the row.
 - The progress of a video counts its picture and sound as one, so it no longer stands
   still for the sound. Common reasons for a failure, such as a private video or one that
   needs signing in, are given in plain words.

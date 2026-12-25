@@ -25,11 +25,15 @@ use serde::Deserialize;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::engine::RequestContext;
+use crate::handover::{self, Opened};
 
 pub const PORTS: [u16; 3] = [19330, 19331, 19332];
 
 /// The largest request body that is read.
 const MAX_BODY: usize = 256 * 1024;
+
+/// How many things to open may wait at once; each gets a window of its own.
+pub(crate) const MAX_OPENED: usize = 20;
 
 /// The browser's side of a hand-off.
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -95,6 +99,8 @@ struct Pending {
 
 pub struct Bridge {
     pub add_queue: Mutex<Vec<AddRequest>>,
+    /// Links and files sent with `/show`, already checked.
+    opened: Mutex<Vec<Opened>>,
     awaiting: Mutex<Vec<Pending>>,
     tokens: AtomicU64,
     pub snapshot: Mutex<String>,
@@ -114,6 +120,7 @@ impl Bridge {
     pub fn new() -> Self {
         Self {
             add_queue: Mutex::new(Vec::new()),
+            opened: Mutex::new(Vec::new()),
             awaiting: Mutex::new(Vec::new()),
             tokens: AtomicU64::new(1),
             snapshot: Mutex::new(String::from("{\"app\":\"pookye\",\"api\":1,\"jobs\":[]}")),
@@ -127,6 +134,13 @@ impl Bridge {
         self.add_queue
             .lock()
             .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn take_opened(&self) -> Vec<Opened> {
+        self.opened
+            .lock()
+            .map(|mut opened| std::mem::take(&mut *opened))
             .unwrap_or_default()
     }
 
@@ -262,6 +276,30 @@ fn token_from(body: &str, query: &str) -> Option<String> {
             None
         }
     })
+}
+
+/// What a `/show` asks to open, if anything. Checked again here: it comes from another
+/// program, or from the browser extension.
+fn to_open(request: &mut Request) -> Result<Option<Opened>, &'static str> {
+    let from_browser = request.headers().iter().any(|header| header.field.equiv("Origin"));
+    let mut body = String::new();
+    let read = request.as_reader().take(MAX_BODY as u64).read_to_string(&mut body);
+    read.map_err(|_| "The request could not be read.")?;
+    if body.trim().is_empty() {
+        return Ok(None);
+    }
+    let body: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "The request is not JSON.")?;
+    let open = match body.as_object().ok_or("The request is not an object.")?.get("open") {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(open) => open.as_str().ok_or("`open` has to be text.")?,
+    };
+    match handover::check(open) {
+        // An extension has no business naming files on this PC.
+        Some(Opened::TorrentFile(_)) if from_browser => Err("That can't be opened from a browser."),
+        Some(opened) => Ok(Some(opened)),
+        None => Err("That can't be opened."),
+    }
 }
 
 /// Start the loopback server on the first free port of `PORTS`.
@@ -438,8 +476,22 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
                     }
                 }
                 (Method::Post, "/show") => {
-                    crate::tray::request_show();
-                    respond(request, 200, serde_json::json!({ "ok": true }).to_string());
+                    match to_open(&mut request) {
+                        Ok(open) => {
+                            if let (Some(open), Ok(mut opened)) = (open, bridge.opened.lock()) {
+                                if opened.len() < MAX_OPENED {
+                                    opened.push(open);
+                                }
+                            }
+                            crate::tray::request_show();
+                            respond(request, 200, serde_json::json!({ "ok": true }).to_string());
+                        }
+                        Err(reason) => respond(
+                            request,
+                            400,
+                            serde_json::json!({ "ok": false, "reason": reason }).to_string(),
+                        ),
+                    }
                 }
                 _ => respond(
                     request,
@@ -593,7 +645,7 @@ mod tests {
     fn another_copy_can_ask_the_window_forward() {
         let (_turn, _, port) = server();
         crate::tray::poll();
-        assert!(crate::single::ask(&[port]));
+        assert!(crate::single::ask(&[port], None));
         assert_eq!(crate::tray::poll(), Some(crate::tray::TrayEvent::Show));
 
         let (head, _) = ask(port, "POST /show", &["Origin: https://example.com"], "");
@@ -601,18 +653,86 @@ mod tests {
         assert_eq!(crate::tray::poll(), None);
     }
 
+    const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=a%20b";
+
     #[test]
-    fn a_closing_copy_takes_nothing_more() {
+    fn another_copy_can_hand_over_what_it_was_opened_with() {
         let (_turn, bridge, port) = server();
+        bridge.take_opened();
         crate::tray::poll();
-        bridge.closing.store(true, Ordering::Relaxed);
-        assert!(!crate::single::ask(&[port]));
-        let (head, _) = ask(port, "POST /show", &[], "");
-        assert!(head.starts_with("http/1.1 503 "), "{head}");
+        let magnet = Opened::Magnet(MAGNET.to_string());
+        assert!(crate::single::ask(&[port], Some(&magnet)));
+        assert_eq!(crate::tray::poll(), Some(crate::tray::TrayEvent::Show));
+        assert_eq!(bridge.take_opened(), [magnet]);
+        assert!(bridge.take_opened().is_empty());
+
+        // A path with letters outside ASCII survives the way.
+        let path = std::env::temp_dir().join(format!("pookye-été-{}.torrent", std::process::id()));
+        std::fs::write(&path, "d").unwrap();
+        let file = Opened::TorrentFile(path.clone());
+        assert!(crate::single::ask(&[port], Some(&file)));
+        assert_eq!(bridge.take_opened(), [file]);
+
+        // An extension can send links, but has no business naming files on this PC.
+        let extension = "Origin: chrome-extension://abc";
+        let body = serde_json::json!({ "open": path }).to_string();
+        let (head, _) = ask(port, "POST /show", &[extension], &body);
+        std::fs::remove_file(&path).unwrap();
+        assert!(head.starts_with("http/1.1 400 "), "{head}");
+        let body = serde_json::json!({ "open": MAGNET }).to_string();
+        let (head, _) = ask(port, "POST /show", &[extension], &body);
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert_eq!(bridge.take_opened().len(), 1);
+        crate::tray::poll();
+    }
+
+    #[test]
+    fn what_is_not_opened_is_refused_and_brings_nothing_forward() {
+        let (_turn, bridge, port) = server();
+        bridge.take_opened();
+        crate::tray::poll();
+        for open in [
+            r"\\server\share\x.torrent",
+            r"C:\missing.torrent",
+            "/etc/passwd",
+            "/tmp/../x.torrent",
+            "ftp://example.com/x",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\" --x",
+            "",
+        ] {
+            let body = serde_json::json!({ "open": open }).to_string();
+            let (head, _) = ask(port, "POST /show", &[], &body);
+            assert!(head.starts_with("http/1.1 400 "), "{open} {head}");
+        }
+        for body in ["{", "[1]", r#"{ "open": 5 }"#] {
+            let (head, _) = ask(port, "POST /show", &[], body);
+            assert!(head.starts_with("http/1.1 400 "), "{body} {head}");
+        }
+        let body = serde_json::json!({ "open": MAGNET }).to_string();
+        for page in ["Origin: https://example.com", "Origin: null", "Host: rebind.example.com"] {
+            let (head, _) = ask(port, "POST /show", &[page], &body);
+            assert!(head.starts_with("http/1.1 403 "), "{page} {head}");
+        }
         assert_eq!(crate::tray::poll(), None);
-        let (head, _) = ask(port, "POST /add", &[], LINK);
-        assert!(head.starts_with("http/1.1 503 "), "{head}");
-        assert!(bridge.drain().is_empty());
-        bridge.closing.store(false, Ordering::Relaxed);
+        assert!(bridge.take_opened().is_empty());
+
+        for body in ["", "{}", r#"{ "open": null }"#] {
+            let (head, _) = ask(port, "POST /show", &[], body);
+            assert!(head.starts_with("http/1.1 200 "), "{body} {head}");
+            assert_eq!(crate::tray::poll(), Some(crate::tray::TrayEvent::Show));
+        }
+        assert!(bridge.take_opened().is_empty());
+    }
+
+    #[test]
+    fn a_flood_of_things_to_open_is_cut_off() {
+        let (_turn, bridge, port) = server();
+        bridge.take_opened();
+        for n in 0..MAX_OPENED + 5 {
+            let body = format!("{{ \"open\": \"https://example.com/{n}\" }}");
+            ask(port, "POST /show", &[], &body);
+        }
+        assert_eq!(bridge.take_opened().len(), MAX_OPENED);
+        crate::tray::poll();
     }
 }

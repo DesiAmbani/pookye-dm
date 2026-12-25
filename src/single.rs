@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::api;
+use crate::handover::Opened;
 
 /// How long one step may take; this runs before the window exists.
 const PATIENCE: Duration = Duration::from_millis(300);
@@ -48,32 +49,37 @@ pub fn claim() -> bool {
     true
 }
 
-/// Asks the running copy to bring its window forward. `false` if none answered.
-pub fn ask_to_show() -> bool {
+/// Asks the running copy to bring its window forward, and to open what this one
+/// was started with. `false` if none answered.
+pub(crate) fn ask_to_show(open: Option<&Opened>) -> bool {
     // Windows lets only the program just opened take the foreground, so it is passed on.
     #[cfg(windows)]
     unsafe {
         AllowSetForegroundWindow(u32::MAX);
     }
-    ask(&api::PORTS)
+    ask(&api::PORTS, open)
 }
 
 /// Any local program may hold one of these ports, so it says who it is first.
-pub(crate) fn ask(ports: &[u16]) -> bool {
+pub(crate) fn ask(ports: &[u16], open: Option<&Opened>) -> bool {
+    let body = open.map_or(String::new(), |open| {
+        serde_json::json!({ "open": open.text() }).to_string()
+    });
     ports.iter().any(|&port| {
-        call(port, "GET /ping").map_or(false, |answer| answer["app"] == "pookye")
-            && call(port, "POST /show").map_or(false, |answer| answer["ok"] == true)
+        call(port, "GET /ping", "").map_or(false, |answer| answer["app"] == "pookye")
+            && call(port, "POST /show", &body).map_or(false, |answer| answer["ok"] == true)
     })
 }
 
 /// Sends one request and returns the JSON of a 200 answer.
-fn call(port: u16, line: &str) -> Option<serde_json::Value> {
+fn call(port: u16, line: &str, body: &str) -> Option<serde_json::Value> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, PATIENCE).ok()?;
     stream.set_read_timeout(Some(PATIENCE)).ok()?;
     stream.set_write_timeout(Some(PATIENCE)).ok()?;
     let request = format!(
-        "{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
     stream.write_all(request.as_bytes()).ok()?;
 
@@ -117,7 +123,7 @@ mod tests {
             let _ = stream.read(&mut [0; 1024]);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}");
         });
-        assert!(!ask(&[agreeable]));
+        assert!(!ask(&[agreeable], None));
     }
 
     #[test]
@@ -132,7 +138,7 @@ mod tests {
             }
         });
         let asked = Instant::now();
-        assert!(!ask(&[silent, trickling]));
+        assert!(!ask(&[silent, trickling], None));
         assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
     }
 }

@@ -2,7 +2,11 @@
 
 use super::prelude::*;
 
+/// The site a download came from, for its row.
 pub(crate) fn host_of(url: &str) -> String {
+    if !url.contains("://") {
+        return "Torrent".to_string();
+    }
     let without_scheme = url.split("://").nth(1).unwrap_or(url);
     without_scheme
         .split(['/', '?', '#'])

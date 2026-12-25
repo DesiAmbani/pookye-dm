@@ -345,6 +345,9 @@ pub struct Settings {
     /// Watch the clipboard for copied links.
     #[serde(default = "default_true")]
     pub clipboard: bool,
+    /// Magnet links and torrent files open in Pookye.
+    #[serde(default)]
+    pub open_torrents: bool,
     /// Ask GitHub for a newer version once a day.
     #[serde(default = "default_true")]
     pub check_updates: bool,
@@ -367,6 +370,7 @@ impl Default for Settings {
             proxy_on: false,
             proxy: String::new(),
             clipboard: true,
+            open_torrents: false,
             check_updates: true,
             history: Vec::new(),
         }

@@ -1,5 +1,7 @@
 //! Every mutation the UI can request, applied after the page has been drawn.
 
+use crate::handover::is_torrent_file;
+use crate::ui::torrent;
 use crate::widgets::{open_file, show_in_folder};
 use crate::{store, App};
 
@@ -40,6 +42,15 @@ fn forget(app: &mut App, id: u64) {
     }
 }
 
+/// A torrent file opens here, anything else in the program Windows has for it.
+fn open(app: &mut App, file: std::path::PathBuf) {
+    if is_torrent_file(&file) {
+        torrent::open(app, torrent::Source::File(file));
+    } else {
+        open_file(&file);
+    }
+}
+
 pub(crate) fn apply(app: &mut App, action: Action) {
     match action {
         Action::Toggle(id) => {
@@ -68,7 +79,8 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         }
         Action::OpenFile(id) => {
             if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
-                open_file(&job.path());
+                let file = job.path();
+                open(app, file);
             }
         }
         Action::Convert(id) => {
@@ -122,7 +134,8 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         }
         Action::OpenPast(index) => {
             if let Some(entry) = app.settings.history.get(index) {
-                open_file(&entry.path());
+                let file = entry.path();
+                open(app, file);
             }
         }
         Action::ConvertPast(index) => {

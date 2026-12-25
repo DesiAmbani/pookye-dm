@@ -11,7 +11,10 @@ use eframe::egui::{self, Color32, Margin};
 use crate::dialog::ProbeForm;
 use crate::engine::convert::{Conversion, Converter, Format, Programs, Quality, State};
 use crate::engine::tools::{self, Tool};
+use crate::engine::torrent::is_magnet;
 use crate::engine::{self, Manager, Status};
+use crate::handover::{is_torrent_file, Opened};
+use crate::ui::torrent;
 use crate::update::Updates;
 use crate::{api, brand, dialog, pages, store};
 
@@ -114,7 +117,7 @@ pub(crate) struct App {
     taskbar: crate::taskbar::TaskbarProgress,
     taskbar_at: Instant,
     /// The card shown above the tray when a download ends out of sight.
-    notifier: crate::notify::Notifier,
+    pub(crate) notifier: crate::notify::Notifier,
     /// Jobs already announced as failed, so one failure is not repeated.
     failed_seen: HashSet<u64>,
     /// The machine's own network throughput, read from the adapter counters.
@@ -152,6 +155,9 @@ pub(crate) struct App {
     /// The Windows dialog that is open, and what its answer is for.
     picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
     pub(crate) updates: Updates,
+    pub(crate) torrents: torrent::Torrents,
+    /// Links and torrent files from outside, each waiting for its window.
+    pub(crate) opened: Vec<Opened>,
 }
 
 impl App {
@@ -178,6 +184,10 @@ impl App {
         } else {
             None
         };
+        if settings.open_torrents {
+            // The program may be somewhere else since the switch was turned on.
+            std::thread::spawn(|| crate::handover::register(true));
+        }
         let window = crate::tray::AppWindow::find();
         let adapters = engine::adapters::list();
         Self {
@@ -237,6 +247,8 @@ impl App {
             convert: None,
             picking: None,
             updates: Updates::new(),
+            torrents: torrent::Torrents::default(),
+            opened: Vec::new(),
         }
     }
 
@@ -473,8 +485,12 @@ impl App {
 
     /// Fetches a past download once more, into the folder it was in.
     pub(crate) fn download_again(&mut self, entry: store::HistoryEntry) {
-        // A video goes the way of a pasted link, which asks for the quality.
-        if engine::is_video_url(&entry.url) {
+        if entry.url.ends_with(".torrent") && is_torrent_file(std::path::Path::new(&entry.url)) {
+            torrent::open(self, torrent::Source::File(PathBuf::from(entry.url)));
+            return;
+        }
+        // These go the way of a pasted link, which asks what to take.
+        if engine::is_video_url(&entry.url) || is_magnet(&entry.url) {
             let typed = std::mem::replace(&mut self.url_input, entry.url);
             self.start_pasted();
             self.url_input = typed;
@@ -553,6 +569,11 @@ impl App {
         let url = self.url_input.trim().to_string();
         if url.is_empty() {
             self.notify("Paste a link to a file first.", true);
+            return;
+        }
+        if is_magnet(&url) {
+            torrent::open(self, torrent::Source::Magnet(url));
+            self.url_input.clear();
             return;
         }
         // A video page is not one file: what to take from it is chosen first,
@@ -657,7 +678,7 @@ impl App {
                 Err(_) => return,
             }
         };
-        if !(text.starts_with("http://") || text.starts_with("https://")) {
+        if !(text.starts_with("http://") || text.starts_with("https://") || is_magnet(&text)) {
             return;
         }
         if text == self.last_clipboard {
@@ -696,10 +717,31 @@ impl App {
             }
         }
         self.bridge.publish(self.manager.snapshot_json());
+        self.opened.extend(self.bridge.take_opened());
+        for opened in std::mem::take(&mut self.opened) {
+            match opened {
+                Opened::Magnet(link) => torrent::open(self, torrent::Source::Magnet(link)),
+                Opened::TorrentFile(file) => torrent::open(self, torrent::Source::File(file)),
+                Opened::Link(link) => {
+                    let video = engine::is_video_url(&link);
+                    self.url_input = link;
+                    // A file starts only when the person says so.
+                    if video {
+                        self.start_pasted();
+                    } else {
+                        self.go(Page::Downloads);
+                    }
+                }
+            }
+        }
     }
 
     /// Opens the Convert panel for this file.
     pub(crate) fn open_convert(&mut self, file: PathBuf) {
+        if is_torrent_file(&file) {
+            torrent::open(self, torrent::Source::File(file));
+            return;
+        }
         // The reason an earlier install failed says nothing about this file.
         if self.installing.as_ref().is_some_and(|install| install.result().is_some()) {
             self.installing = None;
@@ -862,6 +904,10 @@ impl eframe::App for App {
         let mut finished: Vec<String> = Vec::new();
         for job in completed {
             finished.push(job.display_name());
+            // What the person wants is inside it.
+            if is_torrent_file(&job.path()) {
+                torrent::open(self, torrent::Source::File(job.path()));
+            }
             self.settings
                 .history
                 .insert(0, store::HistoryEntry::of(&job));
@@ -930,6 +976,7 @@ impl eframe::App for App {
         self.poll_conversions();
         self.poll_picker();
         self.poll_updates(ctx);
+        torrent::tick(self, ctx);
 
         // The whole machine's traffic, each direction on its own, so the
         // headline reads like a network monitor even while Pookye is idle.
@@ -971,7 +1018,9 @@ impl eframe::App for App {
         }
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if self.convert.is_some() {
+            if self.torrents.is_open() {
+                // Its window looks at the key itself.
+            } else if self.convert.is_some() {
                 self.convert = None;
             } else if self.show_quick {
                 self.show_quick = false;
@@ -987,7 +1036,7 @@ impl eframe::App for App {
             }
         }
         let new = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N));
-        if new && self.video.is_none() {
+        if new && self.video.is_none() && !self.torrents.is_open() {
             self.open_quick(ctx);
         }
 
@@ -1012,6 +1061,7 @@ impl eframe::App for App {
         dialog::draw(self, ctx);
         crate::ui::video::draw(self, ctx);
         crate::ui::quick::draw(self, ctx);
+        torrent::draw(self, ctx);
         crate::ui::convert::draw(self, ctx);
         self.toast(ctx);
 

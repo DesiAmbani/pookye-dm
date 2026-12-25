@@ -11,7 +11,7 @@ use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -507,6 +507,36 @@ fn scratch(folder: &Path, hash: &str) -> PathBuf {
     folder.join(format!("{SCRATCH}{hash}"))
 }
 
+/// A work folder that is in use. An aria2 that was just stopped needs a moment to leave.
+struct Claim(PathBuf);
+
+static CLAIMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl Claim {
+    /// Waits until nobody else has it. None when `give_up` says so first.
+    fn new(dir: &Path, give_up: impl Fn() -> bool) -> Option<Self> {
+        loop {
+            {
+                let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+                if !claimed.iter().any(|other| other == dir) {
+                    claimed.push(dir.to_path_buf());
+                    return Some(Self(dir.to_path_buf()));
+                }
+            }
+            if give_up() {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        CLAIMED.lock().unwrap_or_else(PoisonError::into_inner).retain(|dir| *dir != self.0);
+    }
+}
+
 /// The work folder of a job, to be deleted with it.
 pub(super) fn leftovers(choice: &TorrentChoice, folder: &Path) -> Option<PathBuf> {
     Some(scratch(folder, &read_kept(&choice.file).ok()?.hash))
@@ -516,6 +546,8 @@ pub(super) fn leftovers(choice: &TorrentChoice, folder: &Path) -> Option<PathBuf
 /// person put beside them stays.
 pub(super) fn remove_made(choice: &TorrentChoice, made: &Path) {
     if made.file_name().is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH)) {
+        let started = Instant::now();
+        let _claim = Claim::new(made, || started.elapsed() > Duration::from_secs(10));
         return remove_folder(made);
     }
     let Ok(info) = read_kept(&choice.file) else { return };
@@ -567,6 +599,8 @@ fn run(job: &TorrentJob, progress: &Progress, limiter: &Limiter) -> Result<Optio
     let total: u64 = chosen.map(|file| file.bytes).sum();
     progress.total.store(total, Ordering::Relaxed);
     let dir = scratch(&job.folder, &info.hash);
+    let stopped = || progress.cancel.load(Ordering::Relaxed);
+    let Some(_claim) = Claim::new(&dir, stopped) else { return Ok(None) };
     fs::create_dir_all(&dir).map_err(cannot_save)?;
 
     while !fetch(job, &info, total, &dir, progress, limiter)? {

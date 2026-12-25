@@ -58,6 +58,14 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 ; An update runs silently and was started from the app, so the app comes back.
 Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent
 
+; Written by the switch in the app's settings, not by this installer.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\Pookye.Torrent"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Pookye.Magnet"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Pookye Download Manager"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "Pookye Download Manager"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.torrent\OpenWithProgids"; ValueType: none; ValueName: "Pookye.Torrent"; Flags: dontcreatekey uninsdeletevalue
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\PookyeDM\tools"
 Type: filesandordirs; Name: "{localappdata}\PookyeDM\update"
@@ -82,10 +90,14 @@ end;
 { Settings and history stay unless the person says otherwise. A silent uninstall keeps them. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Folder: String;
+  Folder, Command: String;
 begin
   if CurUninstallStep <> usPostUninstall then
     Exit;
+  { Magnet links may belong to another program by now. }
+  if RegQueryStringValue(HKCU, 'Software\Classes\magnet\shell\open\command', '', Command)
+    and (Pos(Lowercase(ExpandConstant('{app}\pookye-dm.exe')), Lowercase(Command)) > 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\magnet');
   Folder := ExpandConstant('{userappdata}\PookyeDM');
   if DirExists(Folder) and (SuppressibleMsgBox('Remove your Pookye DM settings, download history and unfinished queue too?'
     + #13#10#13#10 + 'The files you downloaded stay either way.',

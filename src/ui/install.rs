@@ -13,10 +13,13 @@ use crate::{brand, App};
 /// How long an answer about what is installed is used before looking again.
 const FRESH: Duration = Duration::from_secs(1);
 
+/// How many tools there are.
+const TOOLS: usize = Tool::Aria2 as usize + 1;
+
 thread_local! {
     /// The last answers. They are asked for on every frame, while finding one can
     /// mean going through every folder of PATH.
-    static SEEN: Cell<[Option<(Instant, bool)>; 4]> = const { Cell::new([None; 4]) };
+    static SEEN: Cell<[Option<(Instant, bool)>; TOOLS]> = const { Cell::new([None; TOOLS]) };
 }
 
 /// The tools from this list that are missing.
@@ -44,7 +47,7 @@ pub(crate) fn prompt(app: &mut App, ui: &mut egui::Ui, tools: &[Tool], button: &
     // A finished install is done with, whichever window started it.
     if app.installing.as_ref().is_some_and(|install| install.result() == Some(Ok(()))) {
         app.installing = None;
-        SEEN.set([None; 4]);
+        SEEN.set([None; TOOLS]);
     }
     let missing = missing(tools);
     if missing.is_empty() {
@@ -102,8 +105,8 @@ fn needs(tools: &[Tool]) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
     };
-    // yt-dlp is there to fetch from the web.
-    let offline = if tools.contains(&Tool::YtDlp) {
+    // Two of them are there to fetch from the web.
+    let offline = if tools.contains(&Tool::YtDlp) || tools.contains(&Tool::Aria2) {
         ""
     } else {
         ". After that it works offline"

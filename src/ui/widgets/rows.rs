@@ -352,6 +352,20 @@ fn detail_line(job: &Job) -> (String, Color32) {
         let finished = job.finished_at.unwrap_or_default();
         return finished_line(job.progress.bytes(), finished, &job.url, job.missing);
     }
+    if let Some((people, sharing)) = job.swarm() {
+        let mut line = "Torrent".to_string();
+        if job.status == Status::Downloading {
+            line += &match people {
+                0 => " · looking for people who have it".to_string(),
+                1 => " · 1 person".to_string(),
+                count => format!(" · {count} people"),
+            };
+            if sharing > 0.0 {
+                line += &format!(" · sharing at {}", format_speed(sharing));
+            }
+        }
+        return (line, brand::DIM);
+    }
     let over = match job.networks.len() {
         0 | 1 => String::new(),
         count => format!(" on {count} networks"),

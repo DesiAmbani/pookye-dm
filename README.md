@@ -102,6 +102,9 @@ with a queue, per-connection telemetry and a browser handoff.
   right-clicked links to the app over a loopback API. The app hands back a token,
   the extension confirms it, and the cookies, referer and user-agent the browser
   held for the request are replayed so signed-in and hotlink-protected files work.
+- **Torrents** — magnet links and `.torrent` files, with the files to take chosen first.
+  They share the queue, limits, pause and restart with everything else, over the networks
+  you picked. Sharing with others stops when the download is finished.
 - **Converting files, offline** — *Convert* on a finished download, or the Convert page for
   any file: video, sound and pictures into other formats, PDF into pictures, text or an
   EPUB, and ebooks and text into PDF. The original is never changed.
@@ -371,6 +374,22 @@ The app installs them itself into its own folder: `yt-dlp` from its GitHub relea
 `ffmpeg` from yt-dlp's builds. Each download is checked against its published SHA-256
 fingerprint and started once before it is used. Copies you already have in the places
 above are used as they are.
+
+## Torrents
+
+[aria2](https://aria2.github.io) does the work, as a separate program with one process per
+torrent. The app installs it on first use, checked against a fixed SHA-256 fingerprint.
+
+- While a torrent runs, pieces are shared with others, at most 1 MB a second, or a quarter
+  of the speed limit when one is set.
+- Everything arrives in a hidden work folder, `.pookye-torrent-…`, in the download folder,
+  and gets its name when it is complete. No existing file is replaced.
+- A torrent whose file names Windows doesn't allow, or that point outside its folder, is
+  refused. So are torrents of the newer kind only (version 2).
+- Torrents don't start while a proxy is on: they can't go through it, and going around it
+  would show your address.
+- Windows may ask once whether aria2 may use the network. Without that it still downloads,
+  but fewer people can reach you.
 
 ## Limitations (alpha)
 
