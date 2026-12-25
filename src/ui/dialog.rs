@@ -175,7 +175,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                 } else {
                     "Check link"
                 };
-                if widgets::pill_sized(ui, label, Pill::Glass, button) {
+                if widgets::pill_sized(ui, label, Pill::Quiet, button) {
                     check = true;
                 }
             });
@@ -375,7 +375,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                     if widgets::pill(ui, "Start download", Pill::Primary) {
                         start = Some((app.add.url.clone(), Some(app.add.name.clone())));
                     }
-                    if widgets::pill(ui, "Cancel", Pill::Glass) {
+                    if widgets::pill(ui, "Cancel", Pill::Quiet) {
                         close = true;
                     }
                 });

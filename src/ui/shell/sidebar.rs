@@ -17,7 +17,7 @@ fn net_row(
     speed: f64,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), brand::CONTROL_H), Sense::click());
     let on = response.hovered() || response.has_focus();
     let hover = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
     if response.hovered() {
@@ -45,7 +45,7 @@ fn net_row(
     } else {
         String::new()
     };
-    let right = painter.layout_no_wrap(right, brand::medium(11.5), brand::DIM);
+    let right = painter.layout_no_wrap(right, brand::medium(brand::SMALL), brand::DIM);
     let right_at = Pos2::new(
         rect.right() - 12.0 - right.size().x,
         rect.center().y - right.size().y * 0.5,
@@ -53,7 +53,7 @@ fn net_row(
     // The name ends where the figure starts; all of it is in the tooltip.
     let mut name = egui::text::LayoutJob::simple_singleline(
         adapter.name.clone(),
-        brand::medium(12.8),
+        brand::medium(brand::BODY),
         if enabled { brand::MUTED } else { brand::DIM },
     );
     name.wrap = egui::text::TextWrapping::truncate_at_width(right_at.x - 44.0 - rect.left());
@@ -142,7 +142,7 @@ impl App {
                         if self.adapters.is_empty() {
                             ui.label(
                                 RichText::new("No connection found")
-                                    .size(12.5)
+                                    .size(brand::BODY)
                                     .color(brand::DIM),
                             );
                             if widgets::text_link(ui, "Look again") {
@@ -169,11 +169,11 @@ impl App {
         ui.add_space(4.0);
         if let Some(left) = self.manager.time_left() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Time left").size(12.5).color(brand::DIM));
+                ui.label(RichText::new("Time left").size(brand::BODY).color(brand::DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(crate::engine::format_clock(left))
-                            .font(brand::medium(14.0))
+                            .font(brand::medium(brand::HEAD))
                             .color(brand::INK),
                     );
                 });
@@ -184,7 +184,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(
                     RichText::new("Slow mode")
-                        .font(brand::medium(12.8))
+                        .font(brand::medium(brand::BODY))
                         .color(brand::MUTED),
                 );
                 ui.label(
@@ -192,7 +192,7 @@ impl App {
                         "At most {}",
                         format_speed(self.settings.slow_mode_speed as f64)
                     ))
-                    .size(11.5)
+                    .size(brand::SMALL)
                     .color(brand::DIM),
                 );
             });

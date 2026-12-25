@@ -8,6 +8,9 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Past downloads are rows**: they stay under the list after a restart, with size, date
+  and Open, Show in folder, Download again and Remove from list. A file that was moved or
+  deleted says so. Cookies are never kept with them.
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
   connection open and reads only a trickle, so resuming carries on from the same byte.
   This lasts while the app is open and the site keeps the connection.
@@ -16,8 +19,17 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The Downloads page has one gold button, every row's buttons are in the same column, and
+  the large speed is Pookye's own, with the whole PC's beside it.
+- The strip under a download draws each piece in the colour of the network that fetched
+  it, with a legend when more than one took part. The sidebar's dots use the same colours.
+- New download, the time left and slow mode stay in place while the sidebar scrolls.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
+- `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
+  app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
+  `PATH`. Loose copies beside the app or in the folder it was started from are no longer
+  used.
 
 ### Fixed
 

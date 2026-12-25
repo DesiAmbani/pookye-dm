@@ -44,24 +44,11 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            // The field's own padding and border, the gap, and the button.
-            let field_width = (ui.available_width() - 28.0 - 8.0 - 132.0).max(140.0);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-                .stroke(egui::Stroke::new(1.0_f32, brand::hairline()))
-                .corner_radius(CornerRadius::same(brand::R_PILL))
-                .inner_margin(Margin::symmetric(13, 5))
-                .show(ui, |ui| {
-                    let edit = ui.add_sized(
-                        [field_width, 24.0],
-                        egui::TextEdit::singleline(&mut app.url_input)
-                            .frame(false)
-                            .hint_text(RichText::new("Paste a link to a file").color(brand::DIM)),
-                    );
-                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        paste = true;
-                    }
-                });
+            let field_width = (ui.available_width() - 8.0 - 132.0).max(140.0);
+            let edit = w::field(ui, &mut app.url_input, "Paste a link to a file", field_width);
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                paste = true;
+            }
             // One gold button: while a card or the sheet is open, it has it.
             let kind = if app.show_quick || app.show_add {
                 Pill::Quiet
@@ -80,15 +67,15 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.label(
                     RichText::new(format!("{} streams per network", app.settings.connections))
-                        .size(11.5)
+                        .size(brand::SMALL)
                         .color(brand::DIM),
                 );
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("Save to").size(11.5).color(brand::DIM));
+                    ui.label(RichText::new("Save to").size(brand::SMALL).color(brand::DIM));
                     ui.add(
                         egui::Label::new(
                             RichText::new(app.settings.folder.as_str())
-                                .size(11.5)
+                                .size(brand::SMALL)
                                 .color(brand::MUTED),
                         )
                         .truncate(),
@@ -114,46 +101,44 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
         nothing(app, ui, empty);
     } else {
         let picking = !app.selected.is_empty();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Rows are flat lines closed by a hairline, so they sit flush
-                // against each other with no gap between them.
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for id in &rows {
-                    if let Some(job) = app.manager.jobs.iter().find(|job| job.id == *id) {
-                        let selected = app.selected.contains(id);
-                        let expanded = app.expanded.contains(id);
-                        let colours = app.network_colours(job);
-                        if let Some(action) =
-                            w::download_row(ui, job, &colours, selected, picking, expanded)
-                        {
-                            actions.push(action);
-                        }
+        w::page_scroll(ui, |ui| {
+            // Rows are flat lines closed by a hairline, so they sit flush
+            // against each other with no gap between them.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for id in &rows {
+                if let Some(job) = app.manager.jobs.iter().find(|job| job.id == *id) {
+                    let selected = app.selected.contains(id);
+                    let expanded = app.expanded.contains(id);
+                    let colours = app.network_colours(job);
+                    if let Some(action) =
+                        w::download_row(ui, job, &colours, selected, picking, expanded)
+                    {
+                        actions.push(action);
                     }
                 }
-                if past.is_empty() {
-                    return;
-                }
-                if !rows.is_empty() {
-                    ui.add_space(24.0);
-                }
-                ui.label(
-                    RichText::new("Past downloads")
-                        .font(brand::medium(12.5))
-                        .color(brand::MUTED),
-                );
-                ui.add_space(4.0);
-                for index in past {
-                    if let Some(entry) = app.settings.history.get(index) {
-                        let gone = app.gone.contains(&entry.path());
-                        let expanded = app.expanded.contains(&entry.finished_at);
-                        if let Some(action) = w::past_row(ui, entry, index, gone, expanded) {
-                            actions.push(action);
-                        }
+            }
+            if past.is_empty() {
+                return;
+            }
+            if !rows.is_empty() {
+                ui.add_space(24.0);
+            }
+            ui.label(
+                RichText::new("Past downloads")
+                    .font(brand::medium(brand::BODY))
+                    .color(brand::MUTED),
+            );
+            ui.add_space(4.0);
+            for index in past {
+                if let Some(entry) = app.settings.history.get(index) {
+                    let gone = app.gone.contains(&entry.path());
+                    let expanded = app.expanded.contains(&entry.finished_at);
+                    if let Some(action) = w::past_row(ui, entry, index, gone, expanded) {
+                        actions.push(action);
                     }
                 }
-            });
+            }
+        });
     }
 
     for action in actions {
@@ -197,12 +182,12 @@ fn headline(app: &App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             ui.allocate_ui(egui::vec2(120.0, 60.0), |ui| ui.vertical(|ui| {
                 ui.set_width(120.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Whole PC").size(11.5).color(brand::DIM));
+                ui.label(RichText::new("Whole PC").size(brand::SMALL).color(brand::DIM));
                 for (label, value) in [("Down", app.system_down), ("Up", app.system_up)] {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(12.5).color(brand::DIM));
+                        ui.label(RichText::new(label).size(brand::BODY).color(brand::DIM));
                         ui.label(
-                            RichText::new(format_speed(value)).size(12.5).color(brand::MUTED),
+                            RichText::new(format_speed(value)).size(brand::BODY).color(brand::MUTED),
                         );
                     });
                 }
@@ -218,7 +203,7 @@ fn headline(app: &App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             app.manager.completed_count(),
             app.settings.slow_mode,
         ))
-        .size(12.5)
+        .size(brand::BODY)
         .color(brand::MUTED),
     );
 }
@@ -266,7 +251,7 @@ fn list_heading(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             if !app.selected.is_empty() {
                 ui.label(
                     RichText::new(format!("{} selected", app.selected.len()))
-                        .font(brand::medium(14.0))
+                        .font(brand::medium(brand::HEAD))
                         .color(brand::INK),
                 );
                 ui.add_space(8.0);
@@ -288,28 +273,16 @@ fn list_heading(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             }
             ui.label(
                 RichText::new(app.filter.label())
-                    .font(brand::medium(14.0))
+                    .font(brand::medium(brand::HEAD))
                     .color(brand::INK),
             );
             ui.label(
                 RichText::new(app.count_of(app.filter).to_string())
-                    .size(12.5)
+                    .size(brand::BODY)
                     .color(brand::DIM),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(0x0E, 0x0D, 0x0F))
-                    .stroke(egui::Stroke::new(1.0_f32, brand::hairline()))
-                    .corner_radius(CornerRadius::same(brand::R_PILL))
-                    .inner_margin(Margin::symmetric(12, 3))
-                    .show(ui, |ui| {
-                        ui.add_sized(
-                            [180.0, 24.0],
-                            egui::TextEdit::singleline(&mut app.search)
-                                .frame(false)
-                                .hint_text(RichText::new("Search").color(brand::DIM)),
-                        );
-                    });
+                w::field(ui, &mut app.search, "Search", 208.0);
                 let finished = app.manager.jobs.iter().any(|job| job.status.is_finished());
                 if finished && w::text_link(ui, "Clear finished") {
                     actions.push(Action::ClearList);
@@ -350,7 +323,7 @@ fn nothing(app: &mut App, ui: &mut egui::Ui, empty: bool) {
                 .font(brand::medium(17.0))
                 .color(brand::INK),
         );
-        ui.label(RichText::new(line).size(12.5).color(brand::DIM));
+        ui.label(RichText::new(line).size(brand::BODY).color(brand::DIM));
         if !empty {
             ui.add_space(12.0);
             if pill(ui, "Show all downloads", Pill::Quiet) {

@@ -38,7 +38,7 @@ pub(crate) fn network_chart(ui: &mut Ui, down: &[f32], up: &[f32], height: f32) 
 fn chart(ui: &mut Ui, down: &[f32], up: &[f32], tint: Color32, height: f32) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let background = Color32::from_rgb(0x0E, 0x0D, 0x0F);
+    let background = brand::WELL;
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(brand::R_TILE), background);
     if down.len() < 2 {
@@ -70,13 +70,6 @@ fn chart(ui: &mut Ui, down: &[f32], up: &[f32], tint: Color32, height: f32) {
             Stroke::new(1.3_f32, brand::MUTED),
         ));
     }
-    painter.add(egui::Shape::line(
-        downloads.clone(),
-        Stroke::new(
-            4.0_f32,
-            Color32::from_rgba_unmultiplied(0xD9, 0xB4, 0x73, 30),
-        ),
-    ));
     painter.add(egui::Shape::line(downloads, Stroke::new(1.4_f32, tint)));
 }
 
@@ -144,8 +137,9 @@ fn fill_under(painter: &egui::Painter, points: &[Pos2], bottom: f32, wash: Color
 /// Sub-points drawn between two samples; four is past the point of seeing.
 const SMOOTH_STEPS: usize = 4;
 
-/// One range track: a thin, rounded bar that animates to its own share.
-pub(crate) fn segment(ui: &mut Ui, id: egui::Id, fraction: f32, width: f32) {
+/// One range track: a thin, rounded bar that animates to its own share, in the colour of
+/// the network that carries it.
+pub(crate) fn segment(ui: &mut Ui, id: egui::Id, fraction: f32, width: f32, tint: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(1.0), 5.0), Sense::hover());
     let value = ui
         .ctx()
@@ -158,6 +152,6 @@ pub(crate) fn segment(ui: &mut Ui, id: egui::Id, fraction: f32, width: f32) {
             rect.min,
             Vec2::new((rect.width() * value).max(1.0), rect.height()),
         );
-        painter.rect_filled(fill, radius, brand::ACCENT);
+        painter.rect_filled(fill, radius, tint);
     }
 }

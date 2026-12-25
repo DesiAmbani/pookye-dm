@@ -76,23 +76,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
 
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Save to").size(10.6).color(brand::DIM));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(app.settings.folder.as_str())
-                                .size(10.6)
-                                .color(brand::MUTED),
-                        )
-                        .truncate(),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "· {} streams per network",
-                            app.settings.connections
-                        ))
-                        .size(10.6)
-                        .color(brand::DIM),
-                    );
+                    // The buttons first, so that a long folder gives way to them.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::pill(ui, "Change", Pill::Quiet) {
                             change = true;
@@ -100,13 +84,28 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
                         if widgets::text_link(ui, "More options") {
                             more = true;
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Save to")
+                                    .size(brand::SMALL)
+                                    .color(brand::DIM),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(app.settings.folder.as_str())
+                                        .size(brand::SMALL)
+                                        .color(brand::MUTED),
+                                )
+                                .truncate(),
+                            );
+                        });
                     });
                 });
 
                 ui.add_space(3.0);
                 ui.label(
                     RichText::new("Enter starts · Esc closes")
-                        .size(9.6)
+                        .size(brand::SMALL)
                         .color(brand::DIM),
                 );
             });

@@ -40,6 +40,24 @@ impl Adapter {
     }
 }
 
+/// A network's place in the list of adapters, for its colour. `label` is the network as a
+/// download keeps it and `lane` its place in that download. One that is unplugged now comes
+/// after the list, so it does not take the colour of another.
+pub fn place(adapters: &[Adapter], label: &str, lane: usize) -> usize {
+    // By name: the address changes when the network gives out a new one.
+    let name = short_name(label);
+    match adapters.iter().position(|adapter| adapter.name == name) {
+        Some(index) => index,
+        None if label == "Default route" => 0,
+        None => adapters.len() + lane,
+    }
+}
+
+/// `Ethernet` from `Ethernet · 192.168.1.74`.
+pub fn short_name(label: &str) -> &str {
+    label.rsplit_once(" · ").map_or(label, |(name, _)| name)
+}
+
 /// Every adapter that is up, not loopback, and has an IPv4 address.
 pub fn list() -> Vec<Adapter> {
     imp::list()
@@ -208,5 +226,28 @@ mod imp {
 
     pub fn list() -> Vec<Adapter> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_network_keeps_its_place_in_every_download() {
+        let adapters: Vec<Adapter> = ["Ethernet", "Wi-Fi · 5 GHz", "USB tether"]
+            .iter()
+            .map(|name| Adapter {
+                name: name.to_string(),
+                description: String::new(),
+                ip: Ipv4Addr::new(192, 168, 1, 7),
+            })
+            .collect();
+        // First in this download, second on this PC, and its address has changed since.
+        assert_eq!(place(&adapters, "Wi-Fi · 5 GHz · 10.0.0.2", 0), 1);
+        assert_eq!(place(&adapters, &adapters[2].label(), 0), 2);
+        assert_eq!(place(&adapters, "Default route", 0), 0);
+        assert_eq!(place(&adapters, "Dock · 10.0.0.9", 1), 4);
+        assert_eq!(place(&[], "", 0), 0);
     }
 }

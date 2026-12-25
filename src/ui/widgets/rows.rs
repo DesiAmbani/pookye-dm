@@ -10,17 +10,18 @@
 use super::prelude::*;
 use super::{
     bars::{progress, segment, sparkline},
-    controls::{check, pill_sized, Pill},
+    controls::{check, control, pill_sized, Pill},
     files::host_of,
     icons::{icon, Icon},
     surfaces::section_label,
 };
+use crate::engine::adapters::short_name;
 use crate::store::HistoryEntry;
 
 /// The width every row's main button has at least, so they line up.
 const MAIN_W: f32 = 92.0;
 /// The side of a square icon button, and of the tile a row starts with.
-const ICON_W: f32 = 28.0;
+const ICON_W: f32 = brand::CONTROL_H;
 const TILE: f32 = 40.0;
 
 /// `colours` holds one per network the job uses. `picking` is true while any row
@@ -138,9 +139,9 @@ pub(crate) fn download_row(
                     }
                     ui.label(
                         RichText::new(facts.join("  ·  "))
-                            .size(10.8)
+                            .size(brand::SMALL)
                             .color(if job.error.is_some() {
-                                Color32::from_rgb(0xE3, 0xA0, 0x8F)
+                                brand::BAD
                             } else {
                                 brand::DIM
                             }),
@@ -148,7 +149,7 @@ pub(crate) fn download_row(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(state_label(job.status, job.percent()))
-                                .font(brand::medium(11.5))
+                                .font(brand::medium(brand::SMALL))
                                 .color(brand::MUTED),
                         );
                     });
@@ -274,9 +275,9 @@ pub(crate) fn past_row(
             for (label, value) in [("Saved in", &entry.folder), ("Link", &entry.url)] {
                 ui.horizontal(|ui| {
                     ui.add_space(TILE + 12.0);
-                    ui.label(RichText::new(label).size(11.5).color(brand::DIM));
+                    ui.label(RichText::new(label).size(brand::SMALL).color(brand::DIM));
                     ui.add(
-                        egui::Label::new(RichText::new(value).size(11.5).color(brand::MUTED))
+                        egui::Label::new(RichText::new(value).size(brand::SMALL).color(brand::MUTED))
                             .truncate(),
                     );
                 });
@@ -335,7 +336,7 @@ fn head(
                     )
                     .truncate(),
                 );
-                ui.add(egui::Label::new(RichText::new(detail).size(11.5).color(tint)).truncate());
+                ui.add(egui::Label::new(RichText::new(detail).size(brand::SMALL).color(tint)).truncate());
             });
         });
     });
@@ -402,17 +403,12 @@ fn legend(ui: &mut Ui, job: &Job, colours: &[Color32]) {
         for ((name, bytes), colour) in job.networks.iter().zip(job.network_bytes()).zip(colours) {
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, *colour);
-            ui.label(RichText::new(short_name(name)).size(11.5).color(brand::MUTED))
+            ui.label(RichText::new(short_name(name)).size(brand::SMALL).color(brand::MUTED))
                 .on_hover_text(name);
-            ui.label(RichText::new(format_bytes(bytes)).size(11.5).color(brand::DIM));
+            ui.label(RichText::new(format_bytes(bytes)).size(brand::SMALL).color(brand::DIM));
             ui.add_space(8.0);
         }
     });
-}
-
-/// `Ethernet · 192.168.1.74` without the address.
-fn short_name(label: &str) -> &str {
-    label.split(" · ").next().unwrap_or(label)
 }
 
 /// The width of each range's track and the gap between them, for a strip
@@ -498,7 +494,7 @@ fn row_actions(ui: &mut Ui, job: &Job, expanded: bool) -> Option<Action> {
         ui.add_space(8.0);
         ui.label(
             RichText::new(format_speed(job.speed))
-                .font(brand::medium(12.5))
+                .font(brand::medium(brand::BODY))
                 .color(brand::ACCENT_BRIGHT),
         );
     }
@@ -508,13 +504,10 @@ fn row_actions(ui: &mut Ui, job: &Job, expanded: bool) -> Option<Action> {
 /// One square icon button: quiet until the pointer or the keyboard is on it.
 fn icon_action(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_W), Sense::click());
-    let on = response.hovered() || response.has_focus();
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id.with("hover"), on, 0.10);
+        .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.10);
+    control(ui, &response, egui::WidgetType::Button, tip);
     let painter = ui.painter();
     painter.rect_filled(
         rect,
@@ -645,7 +638,7 @@ fn menu_style(ui: &mut Ui) {
 
 /// One entry across the whole width of a row's menu.
 fn item(ui: &mut Ui, label: &str) -> bool {
-    let text = RichText::new(label).font(brand::medium(12.5));
+    let text = RichText::new(label).font(brand::medium(brand::BODY));
     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
         ui.button(text)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -673,7 +666,7 @@ fn missing_banner(ui: &mut Ui, path: &Path) {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(
                     RichText::new("This file is no longer where it was saved")
-                        .font(brand::medium(11.5))
+                        .font(brand::medium(brand::SMALL))
                         .color(brand::WARN),
                 );
                 ui.label(
@@ -694,10 +687,11 @@ fn missing_banner(ui: &mut Ui, path: &Path) {
 /// One tile in the expanded row's statistics strip, held to a shared width.
 fn stat(ui: &mut Ui, width: f32, label: &str, value: String) {
     brand::tile_frame().show(ui, |ui| {
-        ui.set_width((width - 30.0).max(40.0));
+        // The frame's own margin and rule.
+        ui.set_width((width - 26.0).max(40.0));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(label).size(11.5).color(brand::DIM));
+            ui.label(RichText::new(label).size(brand::SMALL).color(brand::DIM));
             ui.add(
                 egui::Label::new(
                     RichText::new(value.clone())
@@ -732,11 +726,11 @@ fn networks_label(networks: &[String]) -> String {
 /// The disclosure arrow that opens a row's statistics, as in QDM.
 fn chevron(ui: &mut Ui, expanded: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_W), Sense::click());
-    let on = response.hovered() || response.has_focus();
-    let hover = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let tip = if expanded { "Hide details" } else { "Details" };
+    control(ui, &response, egui::WidgetType::Button, tip);
     let painter = ui.painter();
     painter.rect_filled(
         rect,
@@ -750,7 +744,7 @@ fn chevron(ui: &mut Ui, expanded: bool) -> Response {
     let (tip_y, end_y) = if expanded { (-2.6, 1.6) } else { (2.6, -1.6) };
     painter.line_segment([c + Vec2::new(-5.0, end_y), c + Vec2::new(0.0, tip_y)], stroke);
     painter.line_segment([c + Vec2::new(0.0, tip_y), c + Vec2::new(5.0, end_y)], stroke);
-    response.on_hover_text(if expanded { "Hide details" } else { "Details" })
+    response.on_hover_text(tip)
 }
 
 /// A rounded tile holding the file's extension, like an app icon.
@@ -817,7 +811,7 @@ pub(crate) fn status_colour(status: Status) -> Color32 {
         Status::Downloading => brand::ACCENT_BRIGHT,
         Status::Queued | Status::Paused | Status::Cancelled => brand::MUTED,
         Status::Completed => Color32::from_rgb(0x8F, 0xC9, 0xA8),
-        Status::Failed => Color32::from_rgb(0xE3, 0xA0, 0x8F),
+        Status::Failed => brand::BAD,
     }
 }
 

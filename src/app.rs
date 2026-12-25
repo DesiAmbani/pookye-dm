@@ -238,8 +238,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(lane, name)| {
-                let place = self.adapters.iter().position(|a| a.label() == *name);
-                brand::network(place.unwrap_or(lane))
+                brand::network(engine::adapters::place(&self.adapters, name, lane))
             })
             .collect()
     }
