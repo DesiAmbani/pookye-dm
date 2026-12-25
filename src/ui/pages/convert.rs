@@ -114,7 +114,7 @@ fn row(ui: &mut egui::Ui, conversion: &Conversion) -> Option<Wish> {
                     }
                 }
                 State::Done(result) => {
-                    if w::icon_action(ui, Icon::Folder, "Show in folder", brand::INK, 1.0) {
+                    if w::icon_action(ui, Icon::Folder, "Show in folder") {
                         wish = Some(Wish::Show(result.clone()));
                     }
                     if pill(ui, "Open", Pill::Quiet) {
@@ -128,7 +128,8 @@ fn row(ui: &mut egui::Ui, conversion: &Conversion) -> Option<Wish> {
                 }
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                w::file_tile(ui, tile_name(&name), 36.0);
+                let (tile, _) = ui.allocate_exact_size(egui::Vec2::splat(40.0), Sense::hover());
+                w::file_tile(ui, tile, tile_name(&name));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let title = RichText::new(&name).font(brand::medium(13.5)).color(brand::INK);
