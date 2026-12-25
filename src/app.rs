@@ -116,6 +116,8 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// The install that is running, or the one that failed last.
+    pub(crate) installing: Option<Arc<engine::tools::Installing>>,
 }
 
 impl App {
@@ -187,6 +189,7 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            installing: None,
         }
     }
 
