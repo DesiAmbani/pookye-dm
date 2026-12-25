@@ -25,6 +25,8 @@ pub(crate) struct Form {
     quality: Quality,
     /// Set by "Install and convert", so the end of the install starts the conversion.
     go: bool,
+    /// The frame it was first drawn in, whose click is still the one that opened it.
+    opened: Option<f64>,
 }
 
 impl Form {
@@ -42,7 +44,7 @@ impl Form {
             Some(_) => "Folder".to_string(),
             None => "This file is no longer there".to_string(),
         };
-        Self { file, facts, to, quality: Quality::Balanced, go: false }
+        Self { file, facts, to, quality: Quality::Balanced, go: false, opened: None }
     }
 }
 
@@ -117,6 +119,9 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
             ui.allocate_response(page.size(), Sense::click()).clicked()
         })
         .inner;
+
+    let now = ctx.input(|input| input.time);
+    let outside = outside && *form.opened.get_or_insert(now) != now;
 
     let mut close = outside;
     let mut start = None;
