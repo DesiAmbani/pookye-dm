@@ -10,6 +10,7 @@
 
 pub mod adapters;
 mod download;
+mod epub;
 mod manager;
 mod resume;
 #[cfg(test)]
