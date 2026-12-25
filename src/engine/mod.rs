@@ -11,11 +11,13 @@
 
 pub mod adapters;
 mod download;
+mod epub;
 mod manager;
 mod resume;
 mod share;
 #[cfg(test)]
 mod testsite;
+pub mod tools;
 mod video;
 
 pub use adapters::Adapter;
