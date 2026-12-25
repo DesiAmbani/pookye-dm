@@ -16,7 +16,7 @@
 //! a token, which keeps simple scripts working.
 
 use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -98,6 +98,8 @@ pub struct Bridge {
     pub snapshot: Mutex<String>,
     pub port: Mutex<Option<u16>>,
     pub requests: AtomicU64,
+    /// Set once the app is closing: nothing sent to it from then on would be kept.
+    pub closing: AtomicBool,
 }
 
 impl Default for Bridge {
@@ -115,6 +117,7 @@ impl Bridge {
             snapshot: Mutex::new(String::from("{\"app\":\"pookye\",\"api\":1,\"jobs\":[]}")),
             port: Mutex::new(None),
             requests: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -338,6 +341,13 @@ pub fn spawn(bridge: Arc<Bridge>, version: String) {
                         .unwrap_or_else(|_| "{}".to_string());
                     respond(request, 200, body);
                 }
+                // `/ping` still answers, so a second copy knows to wait for this one.
+                (Method::Post, _) if bridge.closing.load(Ordering::Relaxed) => respond(
+                    request,
+                    503,
+                    serde_json::json!({ "ok": false, "reason": "Pookye DM is closing." })
+                        .to_string(),
+                ),
                 (Method::Post, "/add") => {
                     let mut body = String::new();
                     let _ = request.as_reader().take(MAX_BODY as u64).read_to_string(&mut body);
@@ -476,6 +486,7 @@ mod tests {
         for _ in 0..200 {
             if let Some(port) = bridge.port() {
                 bridge.drain();
+                bridge.closing.store(false, Ordering::Relaxed);
                 return (turn, bridge, port);
             }
             thread::sleep(Duration::from_millis(10));
@@ -600,5 +611,20 @@ mod tests {
         let (head, _) = ask(port, "POST /show", &["Origin: https://example.com"], "");
         assert!(head.starts_with("http/1.1 403 "), "{head}");
         assert_eq!(crate::tray::poll(), None);
+    }
+
+    #[test]
+    fn a_closing_copy_takes_nothing_more() {
+        let (_turn, bridge, port) = server();
+        crate::tray::poll();
+        bridge.closing.store(true, Ordering::Relaxed);
+        assert!(!crate::single::ask(&[port]));
+        let (head, _) = ask(port, "POST /show", &[], "");
+        assert!(head.starts_with("http/1.1 503 "), "{head}");
+        assert_eq!(crate::tray::poll(), None);
+        let (head, _) = ask(port, "POST /add", &[], LINK);
+        assert!(head.starts_with("http/1.1 503 "), "{head}");
+        assert!(bridge.drain().is_empty());
+        bridge.closing.store(false, Ordering::Relaxed);
     }
 }

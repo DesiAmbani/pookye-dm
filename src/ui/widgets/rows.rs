@@ -339,9 +339,10 @@ fn segment_strip(ui: &mut Ui, job_id: u64, segments: &[(u64, u64, u64, usize)], 
             } else {
                 *done as f32 / *length as f32
             };
-            // Keyed by its first byte: a range keeps its track when others are
-            // added before it.
-            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width, brand::ACCENT);
+            // Keyed by its first byte, so a range keeps its track when others are
+            // added before it, and by its length, so one that is split snaps to its
+            // new share instead of sliding back.
+            segment(ui, egui::Id::new(("row-seg", job_id, *start, *length)), part, width, brand::ACCENT);
         }
     });
 }
