@@ -195,7 +195,10 @@ pub fn save(jobs: Vec<SavedJob>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::engine::{Progress, Segment};
 
     fn job() -> SavedJob {
         SavedJob {
@@ -256,6 +259,50 @@ mod tests {
         assert_eq!(saved.segments.len(), 2);
         assert_eq!(saved.segments[1].done, 4_500);
         assert_eq!(saved.context.cookies.as_deref(), Some("a=b"));
+    }
+
+    #[test]
+    fn a_queue_file_from_an_earlier_version_still_loads() {
+        let text = r#"{
+          "version": 1,
+          "jobs": [
+            {
+              "id": 3,
+              "url": "https://example.test/big.iso",
+              "file_name": "big.iso",
+              "folder": "D:\\Downloads",
+              "per_network": 1,
+              "binds": ["192.168.1.74", "10.0.0.5"],
+              "networks": ["Ethernet", "Wi-Fi"],
+              "requested_name": null,
+              "is_video": false,
+              "paused": false,
+              "total": 9000,
+              "ranges": true,
+              "segments": [
+                { "start": 0, "end": 4499, "done": 1000, "network": 0, "unbounded": false },
+                { "start": 4500, "end": 8999, "done": 4500, "network": 1, "unbounded": false }
+              ],
+              "context": { "cookies": null, "referer": null, "user_agent": null, "format": null }
+            }
+          ]
+        }"#;
+        let file: QueueFile = serde_json::from_str(text).expect("a queue");
+        let progress = Progress::new();
+        *progress.segments.lock().expect("the ranges") = file.jobs[0]
+            .segments
+            .iter()
+            .map(|saved| Arc::new(Segment::from_plan(&saved.plan(2))))
+            .collect();
+        let plan = |start, end, done, network| SegmentPlan {
+            start,
+            end,
+            done,
+            network,
+            unbounded: false,
+        };
+        // Through the running job and back, so the next save writes the same ranges.
+        assert_eq!(progress.plans(), [plan(0, 4499, 1000, 0), plan(4500, 8999, 4500, 1)]);
     }
 
     #[test]

@@ -22,26 +22,31 @@ with a queue, per-connection telemetry and a browser handoff.
 **Download engine**
 
 - **Multi-segment transfers** — up to 32 parallel range requests per file, each
-  written straight to its own offset in the destination file.
+  written straight to its own offset in the destination file. A stream that runs out
+  of work takes over part of the slowest remaining range, so both end together.
 - **Per-network streams** — pick the adapters a download may use. Every selected
-  network carries its own share of the ranges, with its sockets bound to that
-  adapter's address, and 4/8/16/32 streams each (Auto starts at eight). The
-  sidebar and Networks page show what each network carried and its live speed.
+  network starts with its own share of the ranges, with its sockets bound to that
+  adapter's address, and 4/8/16/32 streams each (Auto starts at eight). A faster
+  network then takes over what a slower one hasn't fetched yet, so adding a slow
+  network doesn't hold up a fast one. The sidebar and Networks page show what each
+  network carried and its live speed.
 - **Leave a network out** — clicking a network in the sidebar takes it out of
   future downloads, or puts it back; it says why that adapter's share would fail
   (a virtual switch, a tunnel, a loopback address), and the choice is remembered
   in `networks_off` in the settings file.
 - **Pause and resume** — every stream keeps its own position, so resuming continues
   from the last byte rather than starting the file again. When a site can't continue
-  from the middle, pausing keeps its connection open and reads only a trickle, so
-  resuming carries on from the same byte. That lasts while the app is open and the
-  site keeps the connection; otherwise the download starts over.
+  from the middle, pausing keeps its connection open and reads only a trickle, about
+  128 KB a second, so resuming carries on from the same byte. That lasts while the app
+  is open and the site keeps the connection; otherwise the download starts over.
 - **Carry on after a restart** — queued, running and paused downloads are written to
   `queue.json` beside the settings together with their byte map: the ranges each was
   split into and how much of each had landed. On the next launch every one is
   re-probed with a range request and picks up from the last confirmed byte, so a
   crash, a kill or a reboot costs seconds rather than the whole file.
-- **Automatic retry** — failed or stalled streams back off and retry, and a server
+- **Automatic retry** — a stream that fails puts its range back for the others, waits
+  and tries again, and a range whose site stays silent for a few seconds goes to
+  another stream. The download fails only when every stream has given up. A server
   without `Range` support falls back to a single stream instead of failing. If that
   stream breaks, the file starts over from zero, and if it keeps breaking the
   download fails with a reason. Bytes that don't belong where they were asked for are
@@ -146,7 +151,7 @@ to anyone signed in to GitHub.
 
 ## Build from source
 
-Requirements: Rust 1.75 or newer (`rustup`) and a C toolchain for the
+Requirements: Rust 1.88 or newer (`rustup`) and a C toolchain for the
 `windows-gnu` or `windows-msvc` target.
 
 ```bash
@@ -162,8 +167,7 @@ supported system.
 ### Opening it on Windows
 
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds
-the release binary (a minute or two) and downloads `yt-dlp` and `ffmpeg` into
-`target\release\tools`; after that the launcher opens
+the release binary (a minute or two); after that the launcher opens
 `target\release\pookye-dm.exe` straight away. No terminal needed.
 
 The binary is self-contained: the logo is embedded as `assets/mark.png`, the Inter
@@ -296,6 +300,7 @@ src/ui/shell/resize.rs      resize edges for the frameless window
 src/engine/adapters.rs      the machine's adapters, for per-network binding
 src/engine/mod.rs           shared types, formatting, rate limiter
 src/engine/download.rs      probe, range workers, supervisor
+src/engine/share.rs         which range a stream takes next, and how ranges are split
 src/engine/resume.rs        the unfinished queue on disk: byte maps and offsets
 src/notify.rs               the card shown above the tray when a job ends
 src/taskbar.rs              the batch's progress on the taskbar button
@@ -333,20 +338,14 @@ written from scratch for this project, with the logo's palette as the visual ide
 Paste a YouTube, Vimeo, Dailymotion, TikTok, X/Twitter, Reddit, Twitch, TED, Bilibili
 or archive.org page like any other link. Pookye asks `yt-dlp` for the page, downloads
 the best picture and sound it offers, and remuxes the result into a fast-start `.mp4`
-with `ffmpeg`. Both tools are found in `tools` beside the executable first, then on
-`PATH`.
+with `ffmpeg`. Each tool is looked for in the app's own folder,
+`%LOCALAPPDATA%\PookyeDM\tools`, then in `tools` beside the executable, then on `PATH`.
+The two don't have to be in the same place.
 
-The launcher keeps them there for you: the first run of **`Run Pookye DM.cmd`** calls
-`scripts/fetch-tools.ps1`, which downloads `yt-dlp.exe` and `ffmpeg.exe` into
-`target\release\tools` if either is missing. Building with `cargo build` alone does
-not fetch them, so run the script once by hand in that case:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fetch-tools.ps1
-```
-
-The binaries are third-party builds (yt-dlp from its GitHub releases, ffmpeg from
-gyan.dev's essentials build) and are ignored by git, so the repository stays small.
+The app installs them itself into its own folder: `yt-dlp` from its GitHub releases and
+`ffmpeg` from yt-dlp's builds. Each download is checked against its published SHA-256
+fingerprint and started once before it is used. Copies you already have in the places
+above are used as they are.
 
 ## Limitations (alpha)
 
@@ -365,15 +364,14 @@ gyan.dev's essentials build) and are ignored by git, so the repository stays sma
 - Downloads bind to the networks the picker offers, so a tether or second NIC can
   carry its own streams while its route exists. There is no TUN adapter and no
   System-wide mode: traffic from other apps stays on the default route, and an
-  adapter with no route to the server simply fails its share.
+  adapter with no route to the server adds nothing: the others fetch its share.
 - The whole-PC figures are read every half second, so a burst shorter than that can
   average away. They sum the adapters that still have a route; a virtual adapter is
   used only while no hardware adapter is moving traffic, which keeps a VPN tunnel's
   traffic from being counted a second time on the adapter carrying it.
 - The automatic proxy mode that tests free proxies against a direct connection is not
   implemented; the proxy is used whenever it is switched on and valid.
-- Video pages need `yt-dlp` and `ffmpeg`: the launcher fetches both into `tools` next
-  to `pookye-dm.exe` (or install them on `PATH`). Without them the app says
+- Video pages need `yt-dlp` and `ffmpeg` (see [Videos](#videos)). Without them the app says
   `Downloading videos needs yt-dlp and ffmpeg. Install them with: winget install yt-dlp ffmpeg`.
   Each video downloads over one network (no parallel streams), as in the original.
   Pausing a video stops it; resuming fetches that page again from the start.

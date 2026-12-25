@@ -135,7 +135,7 @@ pub(super) fn draw(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "Change", Pill::Quiet) {
-                    app.go(Page::Settings);
+                    app.browse_folder();
                 }
             });
         });

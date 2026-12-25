@@ -13,6 +13,7 @@ mod app;
 mod engine;
 mod netstat;
 mod notify;
+mod picker;
 mod single;
 mod store;
 mod taskbar;

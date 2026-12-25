@@ -8,9 +8,10 @@
 //! than twenty framed button decks.
 
 use super::prelude::*;
+use crate::engine::convert::targets;
 use super::{
     bars::{progress, segment, sparkline},
-    controls::check,
+    controls::{check, pill, Pill},
     files::host_of,
     icons::{icon, Icon},
 };
@@ -119,6 +120,9 @@ pub(crate) fn download_row(
                     }
                     if chevron(ui, expanded).clicked() {
                         action = Some(Action::ToggleDetails(job.id));
+                    }
+                    if can_convert(job) && pill(ui, "Convert", Pill::Quiet) {
+                        action = Some(Action::Convert(job.id));
                     }
                     if job.status == Status::Downloading {
                         ui.label(
@@ -339,11 +343,18 @@ fn segment_strip(ui: &mut Ui, job_id: u64, segments: &[(u64, u64, u64, usize)], 
             } else {
                 *done as f32 / *length as f32
             };
-            // Keyed by its first byte: a range keeps its track when others are
-            // added before it.
-            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width);
+            // Keyed by its first byte, so a range keeps its track when others are
+            // added before it, and by its length, so one that is split snaps to its
+            // new share instead of sliding back.
+            segment(ui, egui::Id::new(("row-seg", job_id, *start, *length)), part, width);
         }
     });
+}
+
+fn can_convert(job: &Job) -> bool {
+    job.status == Status::Completed
+        && !job.missing
+        && !targets(Path::new(&job.display_name())).is_empty()
 }
 
 /// QDM's hover strip: the one action the row's state calls for, then reveal and
@@ -387,7 +398,7 @@ fn row_actions(ui: &mut Ui, job: &Job, reveal: f32) -> Option<Action> {
 }
 
 /// One hover-strip button: a rounded square that lights up under the pointer.
-fn icon_action(ui: &mut Ui, kind: Icon, tip: &str, tint: Color32, reveal: f32) -> bool {
+pub(crate) fn icon_action(ui: &mut Ui, kind: Icon, tip: &str, tint: Color32, reveal: f32) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -466,6 +477,9 @@ fn row_menu(ui: &mut Ui, job: &Job) -> Option<Action> {
     }
     if job.status == Status::Completed && !job.missing && item(ui, "Open file") {
         action = Some(Action::OpenFile(job.id));
+    }
+    if can_convert(job) && item(ui, "Convert") {
+        action = Some(Action::Convert(job.id));
     }
     if matches!(job.status, Status::Failed | Status::Cancelled) && item(ui, "Try again") {
         action = Some(Action::Retry(job.id));
@@ -593,7 +607,7 @@ fn chevron(ui: &mut Ui, expanded: bool) -> Response {
 }
 
 /// A rounded tile holding the file's extension, like an app icon.
-fn file_tile(ui: &mut Ui, name: &str, size: f32) {
+pub(crate) fn file_tile(ui: &mut Ui, name: &str, size: f32) {
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.chars().take(4).collect::<String>().to_uppercase())

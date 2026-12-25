@@ -9,7 +9,7 @@ project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
-  connection open and reads only a trickle, so resuming carries on from the same byte.
+  connection open and reads only a trickle, about 128 KB a second, so resuming carries on from the same byte.
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
@@ -17,12 +17,30 @@ project uses [Semantic Versioning](https://semver.org/).
   a Start menu entry and an uninstaller that keeps the settings unless told otherwise.
   There is a portable copy too.
 - The program file carries the app's icon, name and version.
+- **Converting files, offline** (the part that does the work, not on screen yet): video,
+  sound, pictures, PDFs, ebooks and text into other common formats. The original is never
+  changed and no existing file is replaced.
 
 ### Changed
 
 - The app opens without a console window behind it.
+- Streams share the work. One that runs out takes over part of the slowest remaining
+  range, sized by the speed of both, so a slow network no longer holds up a fast one.
+- A stream that fails gives its range back for the others to finish. The download fails
+  only when every stream has given up, so a dead network, or a site that allows only a
+  few connections, no longer ends it.
+- A range whose site stays silent for a few seconds goes to another stream, and a
+  silent connection to a site with resume support is dropped after 30 seconds, not 120.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
+- Building from source needs Rust 1.88 or newer, which the libraries already required.
+- `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
+  app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
+  `PATH`. Loose copies beside the app or in the folder it was started from are no longer
+  used.
+- The app installs `yt-dlp` and `ffmpeg` itself and checks each download's fingerprint
+  before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
+  which checked nothing, is gone.
 
 ### Fixed
 
@@ -34,7 +52,7 @@ project uses [Semantic Versioning](https://semver.org/).
   When the size is known, a whole file that doesn't announce that same size is refused
   too, so an error page can't end up inside a download.
 - Stopping a download while it waits for the site no longer lets it change a newer file
-  of the same name.
+  of the same name. The same goes for one restored after a restart.
 - A site that says it supports ranges but ignores them is downloaded over one stream.
 - A stream no longer reads past the end of its own range when a site sends more than it
   was asked for.
@@ -42,6 +60,12 @@ project uses [Semantic Versioning](https://semver.org/).
   app. A `%` that is not followed by two hex digits is kept as it is.
 - Clicking the tray icon while the window is open no longer moves the window to the
   top left corner.
+- Opening the app while the last copy is still closing starts it, instead of asking the
+  closing one for its window.
+- The browser keeps a download when the app doesn't answer the extension within 5 seconds.
+- **Show in folder** selects files whose name or folder has a comma or a space in it.
+- A piece that is split no longer slides backwards in the strip under a download or on
+  the Networks page.
 
 ### Security
 
@@ -49,6 +73,12 @@ project uses [Semantic Versioning](https://semver.org/).
   Only browser extensions and programs on this PC are answered.
 - A web page can no longer close the app by sending the local API a request that declares
   a huge body.
+- Opening a download no longer goes through the command prompt, where a site could hide a
+  command in the file's name.
+- Finished downloads carry the mark Windows gives files from the internet, so it asks
+  before running a downloaded program. Only NTFS drives keep the mark.
+- File names no longer end in a dot or space, which Windows drops, and a name Windows
+  keeps for a device, such as `NUL.txt`, gets a `_` in front.
 
 ## [0.1.0-alpha.2] — 2026-11-22
 

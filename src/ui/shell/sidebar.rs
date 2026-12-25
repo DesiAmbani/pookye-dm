@@ -128,7 +128,9 @@ impl App {
 
                         ui.add_space(10.0);
                         widgets::section_label(ui, "App");
+                        let converting = self.converting();
                         for (page, icon, label) in [
+                            (Page::Convert, widgets::Icon::Convert, "Convert"),
                             (Page::Settings, widgets::Icon::Settings, "Settings"),
                             (Page::Schedule, widgets::Icon::Clock, "Schedule"),
                             (Page::Speed, widgets::Icon::Speed, "Speed"),
@@ -136,7 +138,8 @@ impl App {
                             (Page::Games, widgets::Icon::Game, "Arcade"),
                             (Page::About, widgets::Icon::Info, "About"),
                         ] {
-                            if widgets::nav(ui, icon, label, self.page == page, None) {
+                            let badge = (page == Page::Convert).then_some(converting);
+                            if widgets::nav(ui, icon, label, self.page == page, badge) {
                                 self.go(page);
                             }
                         }

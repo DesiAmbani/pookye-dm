@@ -13,6 +13,7 @@ pub(crate) enum Action {
     Delete(u64),
     OpenFolder(u64),
     OpenFile(u64),
+    Convert(u64),
     CopyLink(String),
     PauseAll,
     ResumeAll,
@@ -50,6 +51,12 @@ pub(crate) fn apply(app: &mut App, action: Action) {
         Action::OpenFile(id) => {
             if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
                 open_file(&job.path());
+            }
+        }
+        Action::Convert(id) => {
+            if let Some(job) = app.manager.jobs.iter().find(|job| job.id == id) {
+                let file = job.path();
+                app.open_convert(file);
             }
         }
         Action::CopyLink(url) => {
