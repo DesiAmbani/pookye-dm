@@ -3,6 +3,7 @@
 pub(crate) mod brand;
 pub(crate) mod dialog;
 pub(crate) mod games;
+pub(crate) mod install;
 pub(crate) mod pages;
 pub(crate) mod quick;
 pub(crate) mod shell;
