@@ -256,10 +256,13 @@ fn swarm(test: &str, name: &str, files: &[(&str, &[u8])], rate: u64) -> Option<S
     let folder = std::env::temp_dir().join(format!("pookye-swarm-{}-{test}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     let have = folder.join("seeder");
-    for (path, data) in files {
-        let path = if path.is_empty() { have.join(name) } else { have.join(name).join(path) };
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, data).unwrap();
+    // Under plain names, as Windows doesn't have every name a torrent can.
+    let mut places = Vec::new();
+    for (at, (path, data)) in files.iter().enumerate() {
+        let place = if path.is_empty() { "data".to_string() } else { format!("data/{path}") };
+        fs::create_dir_all(have.join(&place).parent().unwrap()).unwrap();
+        fs::write(have.join(&place), data).unwrap();
+        places.push(format!("--index-out={}={place}", at + 1));
     }
     fs::create_dir_all(folder.join("new")).unwrap();
     let data = torrent(&tracker(), name, files);
@@ -270,6 +273,7 @@ fn swarm(test: &str, name: &str, files: &[(&str, &[u8])], rate: u64) -> Option<S
         .stderr(std::process::Stdio::null())
         .args(["--no-conf", "--quiet", "--enable-dht=false", "--check-integrity=true"])
         .args(["--seed-ratio=0", "--bt-tracker-interval=1"])
+        .args(places)
         .arg(format!("--max-upload-limit={rate}"))
         .arg(format!("--listen-port={}", free_port()))
         .arg(format!("--dir={}", have.display()))
