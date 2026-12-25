@@ -53,6 +53,7 @@ pub enum Group {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // Chosen on the Convert page (Task 4).
 pub enum Quality {
     Small,
     Balanced,
@@ -1410,7 +1411,7 @@ mod tests {
         let Some(found) = programs() else { return };
         let dir = folder("stop");
         let (long, short) = (dir.join("long.mp4"), dir.join("short.wav"));
-        ffmpeg("-f lavfi -i testsrc=d=60:s=640x360 -c:v libx264 -preset ultrafast -pix_fmt yuv420p", &long);
+        ffmpeg("-f lavfi -i testsrc=d=20:s=640x360 -c:v libx264 -preset ultrafast -pix_fmt yuv420p", &long);
         ffmpeg("-f lavfi -i sine=d=1", &short);
         let mut converter = Converter::new();
         let running = converter.add(long.clone(), Webm, Quality::Best, found);
