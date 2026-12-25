@@ -16,6 +16,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - **Converting files, offline** (the part that does the work, not on screen yet): video,
   sound, pictures, PDFs, ebooks and text into other common formats. The original is never
   changed and no existing file is replaced.
+- **More from a video page**: a video can be saved at a chosen height, as MP3 or M4A, as
+  only a part of it, and with subtitles inside it or in a file beside it. Playlists are
+  read too, up to 500 videos. The proxy setting now counts for video pages as well.
 
 ### Changed
 
@@ -37,9 +40,17 @@ project uses [Semantic Versioning](https://semver.org/).
   before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
   which checked nothing, is gone.
 - Building from source needs Rust 1.88 or newer, which the libraries already required.
+- Videos are fetched eight pieces at a time, and your own yt-dlp settings file no longer
+  changes what the app downloads.
 
 ### Fixed
 
+- The progress of a video counts its picture and sound as one, so it no longer stands
+  still for the sound. Common reasons for a failure, such as a private video or one that
+  needs signing in, are given in plain words.
+- Two videos started in the same second no longer share a working folder, where one could
+  delete the other's file. A video that was stopped while being finished no longer
+  appears in the folder after all.
 - When a connection breaks on a site without resume support, the rest of the file is no
   longer written in the wrong place. The download starts over from zero, and fails with
   a reason if the connection keeps breaking. A site that gives no size and ends the

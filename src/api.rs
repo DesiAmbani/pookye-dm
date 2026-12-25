@@ -82,6 +82,7 @@ impl AddRequest {
                 .clone()
                 .filter(|a| !a.trim().is_empty()),
             format: None,
+            video: None,
         }
     }
 }

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{RequestContext, SegmentPlan};
+use super::{RequestContext, SegmentPlan, VideoChoice};
 
 const VERSION: u32 = 1;
 
@@ -120,6 +120,8 @@ pub struct SavedContext {
     /// The quality a video page was asked for, so a restart keeps it.
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub video: Option<VideoChoice>,
 }
 
 impl From<&RequestContext> for SavedContext {
@@ -129,6 +131,7 @@ impl From<&RequestContext> for SavedContext {
             referer: context.referer.clone(),
             user_agent: context.user_agent.clone(),
             format: context.format.clone(),
+            video: context.video.clone(),
         }
     }
 }
@@ -140,6 +143,7 @@ impl SavedContext {
             referer: self.referer.clone(),
             user_agent: self.user_agent.clone(),
             format: self.format.clone(),
+            video: self.video.clone(),
         }
     }
 }
@@ -235,6 +239,7 @@ mod tests {
                 referer: None,
                 user_agent: None,
                 format: None,
+                video: None,
             },
         }
     }
@@ -303,6 +308,23 @@ mod tests {
         };
         // Through the running job and back, so the next save writes the same ranges.
         assert_eq!(progress.plans(), [plan(0, 4499, 1000, 0), plan(4500, 8999, 4500, 1)]);
+    }
+
+    #[test]
+    fn a_video_choice_comes_back_and_older_queues_still_load() {
+        let choice = VideoChoice {
+            height: None,
+            audio: Some(crate::engine::AudioKind::Mp3),
+            part: Some((130, 585)),
+            subtitles: None,
+        };
+        let context = RequestContext { video: Some(choice.clone()), ..Default::default() };
+        let text = serde_json::to_string(&SavedContext::from(&context)).unwrap();
+        let back: SavedContext = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.to_context().video, Some(choice));
+
+        let older: SavedContext = serde_json::from_str(r#"{"format":"best"}"#).unwrap();
+        assert_eq!((older.format.as_deref(), older.video), (Some("best"), None));
     }
 
     #[test]
