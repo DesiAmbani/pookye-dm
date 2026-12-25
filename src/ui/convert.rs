@@ -121,8 +121,10 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         .inner;
 
     let now = ctx.input(|input| input.time);
-    let outside = outside && *form.opened.get_or_insert(now) != now;
+    let outside = *form.opened.get_or_insert(now) != now && outside;
 
+    // Held at the top, so what was clicked stays put when the choice below changes.
+    let top = ((screen.height() - 390.0) * 0.5).max(brand::TITLE_H + 12.0);
     let mut close = outside;
     let mut start = None;
     egui::Window::new("convert-panel")
@@ -130,7 +132,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         .resizable(false)
         .order(Order::Foreground)
         .fixed_size(Vec2::new(WIDTH, 0.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, top))
         .frame(brand::window_frame())
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
