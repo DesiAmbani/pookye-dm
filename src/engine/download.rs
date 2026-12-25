@@ -179,6 +179,16 @@ pub(crate) fn sanitize_name(name: &str) -> String {
     }
 }
 
+/// Whether a name from a stranger is one plain file or folder name, on Windows too.
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control())
+        // Also `.` and `..`. Windows drops these from the end of a name.
+        && !name.ends_with(['.', ' '])
+        && !is_device_name(name)
+        && cut_name(name, 255) == name
+}
+
 /// Names Windows keeps for devices, whatever extension follows.
 fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
@@ -244,6 +254,24 @@ pub(crate) fn move_unique(made: &Path, folder: &Path, name: &str) -> std::io::Re
         let _ = std::fs::remove_file(&target);
     })?;
     Ok(target)
+}
+
+/// The same for a finished folder, which has no ending to put the number before.
+pub(crate) fn move_unique_folder(made: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let mut target = folder.join(name);
+    let mut n = 1;
+    loop {
+        // The second look is for a name that was taken in between.
+        if !target.exists() {
+            match std::fs::rename(made, &target) {
+                Ok(()) => return Ok(target),
+                Err(error) if !target.exists() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        target = folder.join(format!("{name} ({n})"));
+        n += 1;
+    }
 }
 
 /// What a probe learned about a link, before any bytes are downloaded.

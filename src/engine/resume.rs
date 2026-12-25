@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::torrent::TorrentChoice;
 use super::{RequestContext, SegmentPlan, VideoChoice};
 
 const VERSION: u32 = 1;
@@ -122,6 +123,8 @@ pub struct SavedContext {
     pub format: Option<String>,
     #[serde(default)]
     pub video: Option<VideoChoice>,
+    #[serde(default)]
+    pub torrent: Option<TorrentChoice>,
 }
 
 impl From<&RequestContext> for SavedContext {
@@ -132,6 +135,7 @@ impl From<&RequestContext> for SavedContext {
             user_agent: context.user_agent.clone(),
             format: context.format.clone(),
             video: context.video.clone(),
+            torrent: context.torrent.clone(),
         }
     }
 }
@@ -144,6 +148,7 @@ impl SavedContext {
             user_agent: self.user_agent.clone(),
             format: self.format.clone(),
             video: self.video.clone(),
+            torrent: self.torrent.clone(),
         }
     }
 }
@@ -240,6 +245,7 @@ mod tests {
                 user_agent: None,
                 format: None,
                 video: None,
+                torrent: None,
             },
         }
     }

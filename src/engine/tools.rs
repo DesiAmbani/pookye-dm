@@ -42,6 +42,7 @@ pub enum Tool {
     Ffmpeg,
     Deno,
     Mupdf,
+    Aria2,
 }
 
 impl Tool {
@@ -51,6 +52,7 @@ impl Tool {
             Tool::Ffmpeg => "ffmpeg",
             Tool::Deno => "Deno",
             Tool::Mupdf => "MuPDF",
+            Tool::Aria2 => "aria2",
         }
     }
 
@@ -61,6 +63,7 @@ impl Tool {
             Tool::Ffmpeg => 91,
             Tool::Deno => 42,
             Tool::Mupdf => 31,
+            Tool::Aria2 => 3,
         }
     }
 
@@ -71,6 +74,7 @@ impl Tool {
             Tool::Ffmpeg => "ffmpeg",
             Tool::Deno => "deno",
             Tool::Mupdf => "mutool",
+            Tool::Aria2 => "aria2c",
         }
     }
 }
@@ -138,6 +142,15 @@ fn source(tool: Tool) -> Source {
             holds: Holds::Zip,
             program: "mutool.exe",
         },
+        Tool::Aria2 => Source {
+            url: "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip".to_string(),
+            range: None,
+            check: Check::Program(
+                "be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2".to_string(),
+            ),
+            holds: Holds::Zip,
+            program: "aria2c.exe",
+        },
     }
 }
 
@@ -179,7 +192,7 @@ pub fn version(tool: Tool) -> Option<String> {
 
 fn version_of(tool: Tool, program: &Path, stop: &AtomicBool) -> Option<String> {
     let flag = match tool {
-        Tool::YtDlp | Tool::Deno => "--version",
+        Tool::YtDlp | Tool::Deno | Tool::Aria2 => "--version",
         Tool::Ffmpeg => "-version",
         Tool::Mupdf => "-v",
     };
@@ -891,7 +904,7 @@ mod tests {
 
     #[test]
     fn a_real_install_refuses_plain_http() {
-        for tool in [Tool::YtDlp, Tool::Ffmpeg, Tool::Deno, Tool::Mupdf] {
+        for tool in [Tool::YtDlp, Tool::Ffmpeg, Tool::Deno, Tool::Mupdf, Tool::Aria2] {
             let source = source(tool);
             assert!(source.url.starts_with("https://"));
             assert!(!matches!(source.check, Check::Listed(list) if !list.starts_with("https://")));

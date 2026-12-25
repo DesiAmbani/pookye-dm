@@ -11,6 +11,8 @@ use reqwest::blocking::Client;
 use super::download::{
     client, is_partial_file, name_from_url, sanitize_name, supervisor, total_streams,
 };
+use super::tools::{path as find_tool, Tool};
+use super::torrent::{self, TorrentJob};
 use super::resume::{self, SavedContext, SavedJob, SavedSegment};
 use super::video::{self, find_tools, is_video_url, VideoJob, INSTALL_HINT};
 use super::{
@@ -32,11 +34,18 @@ fn mark_as_downloaded(folder: &Path, name: &Mutex<Option<String>>, progress: &Pr
         return;
     };
     // Writing the stream of a file that is gone would leave an empty file behind.
-    let path = folder.join(name);
+    mark(&folder.join(name));
+}
+
+/// Marks a file, or every file in a torrent's folder.
+fn mark(path: &Path) {
     if path.is_file() {
-        let mut stream = path.into_os_string();
+        let mut stream = path.as_os_str().to_os_string();
         stream.push(":Zone.Identifier");
         let _ = std::fs::write(stream, WEB_MARK);
+    }
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        mark(&entry.path());
     }
 }
 
@@ -203,15 +212,28 @@ impl Manager {
             vec![String::from("Default route"); binds.len()]
         };
         let url = url.trim().to_string();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if let Some(torrent) = &context.torrent {
+            if find_tool(Tool::Aria2).is_none() {
+                return Err(torrent::NEEDS_ARIA2.to_string());
+            }
+            // Two at once would work in the same folder.
+            let same = |job: &Job| {
+                job.context.torrent.as_ref().is_some_and(|other| other.file == torrent.file)
+                    && job.folder == folder
+                    && job.status != Status::Completed
+            };
+            if self.jobs.iter().any(same) {
+                return Err("This torrent is already in the list".to_string());
+            }
+        } else if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("That isn't a web link. Links start with http:// or https://.".to_string());
         }
         // Video pages need both tools; say the install command instead of failing later.
-        let is_video = is_video_url(&url);
+        let is_video = context.torrent.is_none() && is_video_url(&url);
         if is_video && find_tools().is_none() {
             return Err(INSTALL_HINT.to_string());
         }
-        if self.client.is_none() && !is_video {
+        if self.client.is_none() && !is_video && context.torrent.is_none() {
             return Err("The HTTP client isn't available.".to_string());
         }
 
@@ -283,8 +305,9 @@ impl Manager {
             job.error = Some(INSTALL_HINT.to_string());
             return;
         }
+        let is_torrent = self.jobs[index].is_torrent();
         let client = if is_video { None } else { self.client.clone() };
-        if !is_video && client.is_none() {
+        if !is_video && !is_torrent && client.is_none() {
             let job = &mut self.jobs[index];
             job.status = Status::Failed;
             job.error = Some("The HTTP client isn't available.".to_string());
@@ -313,7 +336,16 @@ impl Manager {
         let requested = job.requested_name.clone();
         let resume = job.resume.take();
         let marked = (folder.clone(), slot.clone(), progress.clone());
-        let run: Box<dyn FnOnce() + Send> = if is_video {
+        let run: Box<dyn FnOnce() + Send> = if let Some(choice) = job.context.torrent.clone() {
+            let torrent = TorrentJob {
+                choice,
+                folder,
+                binds: job.binds.iter().copied().flatten().collect(),
+                proxy: self.proxy.is_some(),
+            };
+            let limiter = self.limiter.clone();
+            Box::new(move || torrent::supervisor(torrent, progress, slot, limiter))
+        } else if is_video {
             // A video page has no byte map to carry on from; it fetches again.
             let video = VideoJob {
                 url,
@@ -719,8 +751,17 @@ impl Manager {
             .filter(|path| {
                 !self.jobs.iter().any(|job| job.id != id && job.own_file().as_ref() == Some(path))
             });
-        if let Some(path) = path {
-            let _ = std::fs::remove_file(path);
+        let choice =
+            self.jobs.iter().find(|job| job.id == id).and_then(|job| job.context.torrent.clone());
+        match (path, choice) {
+            (None, _) => {}
+            (Some(path), None) => {
+                let _ = std::fs::remove_file(path);
+            }
+            // A thread, as there can be many files.
+            (Some(path), Some(choice)) => {
+                thread::spawn(move || torrent::remove_made(&choice, &path));
+            }
         }
         self.remove(id);
     }
@@ -761,11 +802,11 @@ impl Manager {
         .to_string()
     }
 
-    /// Stops the programs that fetch videos, for when the app closes: they would go on
+    /// Stops the programs that fetch videos and torrents, for when the app closes: they would go on
     /// without it. True while one still runs.
     pub fn stop_programs(&self) -> bool {
         let running = |job: &&Job| {
-            job.is_video && job.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+            (job.is_video || job.is_torrent()) && job.worker.as_ref().is_some_and(|worker| !worker.is_finished())
         };
         let mut any = false;
         for job in self.jobs.iter().filter(running) {
@@ -809,6 +850,9 @@ impl Manager {
         if highest >= self.next_id {
             self.next_id = highest + 1;
         }
+        let torrents: Vec<_> =
+            self.jobs.iter().filter_map(|job| job.context.torrent.as_ref()).collect();
+        torrent::forget_all_but(&torrents);
     }
 }
 
@@ -1045,6 +1089,9 @@ impl Job {
     fn own_file(&self) -> Option<PathBuf> {
         if self.is_video && self.status != Status::Completed {
             return None;
+        }
+        if let Some(torrent) = self.context.torrent.as_ref().filter(|_| self.status != Status::Completed) {
+            return torrent::leftovers(torrent, &self.folder);
         }
         let name = self.name_slot.lock().ok()?.clone()?;
         Some(self.folder.join(name))

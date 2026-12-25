@@ -83,6 +83,7 @@ impl AddRequest {
                 .filter(|a| !a.trim().is_empty()),
             format: None,
             video: None,
+            torrent: None,
         }
     }
 }

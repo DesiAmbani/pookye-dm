@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use super::prelude::*;
 use crate::engine::tools::{self, Installing, Tool};
 
-const TOOLS: [(Tool, &str); 4] = [
+const TOOLS: [(Tool, &str); 5] = [
     (Tool::YtDlp, "Reads video pages"),
     (Tool::Ffmpeg, "Joins and converts sound and video"),
     (Tool::Deno, "Runs the scripts video pages need"),
     (Tool::Mupdf, "Reads PDF files"),
+    (Tool::Aria2, "Downloads torrents"),
 ];
 
 #[derive(Clone)]

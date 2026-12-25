@@ -21,6 +21,7 @@ mod stress;
 #[cfg(test)]
 pub(crate) mod testsite;
 pub mod tools;
+pub mod torrent;
 mod video;
 
 pub use adapters::Adapter;
@@ -34,7 +35,7 @@ pub use video::{
 pub use video::{Playlist, VideoQuality};
 
 use std::fs::File;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -147,6 +148,8 @@ pub struct RequestContext {
     pub format: Option<String>,
     /// What to take from a video page; goes before `format`.
     pub video: Option<VideoChoice>,
+    /// The torrent this job fetches, and the files to take from it.
+    pub torrent: Option<torrent::TorrentChoice>,
 }
 
 /// One byte range of a job. `done` counts bytes written inside the range.
@@ -234,6 +237,9 @@ pub struct Progress {
     pub outcome: Mutex<Option<Result<(), String>>>,
     pub segments: Mutex<Vec<std::sync::Arc<Segment>>>,
     pub ranges: AtomicBool,
+    /// A torrent's: people connected, and bytes per second shared with them.
+    pub people: AtomicU32,
+    pub sharing: AtomicU64,
 }
 
 impl Progress {
@@ -247,6 +253,8 @@ impl Progress {
             outcome: Mutex::new(None),
             segments: Mutex::new(Vec::new()),
             ranges: AtomicBool::new(false),
+            people: AtomicU32::new(0),
+            sharing: AtomicU64::new(0),
         }
     }
 

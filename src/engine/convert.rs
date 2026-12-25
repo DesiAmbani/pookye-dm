@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use super::download::{cut_name, move_unique};
+use super::download::{cut_name, move_unique, move_unique_folder};
 use super::tools::{command, kill};
 use super::video::clear_leftovers;
 use super::{epub, now_secs};
@@ -382,22 +382,7 @@ fn convert(conversion: &Conversion, programs: &Programs) -> Result<PathBuf, Stri
 /// that turns up in the meantime is replaced.
 fn publish(made: &Path, folder: &Path, stem: &str, to: Format) -> Result<PathBuf, String> {
     if made.is_dir() {
-        // Not `unique_path`: a folder has no extension to put the number before.
-        let name = format!("{stem} pages");
-        let mut target = folder.join(&name);
-        let mut n = 1;
-        loop {
-            // The second look is for a name that was taken in between.
-            if !target.exists() {
-                match fs::rename(made, &target) {
-                    Ok(()) => return Ok(target),
-                    Err(error) if !target.exists() => return Err(cannot_save(error)),
-                    Err(_) => {}
-                }
-            }
-            target = folder.join(format!("{name} ({n})"));
-            n += 1;
-        }
+        return move_unique_folder(made, folder, &format!("{stem} pages")).map_err(cannot_save);
     }
     move_unique(made, folder, &format!("{stem}.{}", to.extension())).map_err(cannot_save)
 }
