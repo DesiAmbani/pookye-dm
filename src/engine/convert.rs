@@ -783,7 +783,7 @@ impl Job<'_> {
         let (mut locked, mut noise) = (false, false);
         self.must(cmd, CUT_PDF, |line| {
             locked |= line.contains("locked by DRM");
-            noise |= line.contains("syntax error in XHTML");
+            noise |= line.contains("syntax error in XHTML") || line.contains("nothing to layout");
             each(line);
         })?;
         if locked && noise {
@@ -932,7 +932,7 @@ mod tests {
     /// A PDF with this many pages.
     fn pdf(path: &Path, pages: usize) {
         let html = path.with_extension("html");
-        let body = "<p style=\"page-break-after:always\">Pookye page</p>".repeat(pages);
+        let body = ["<p>Pookye page</p>"].repeat(pages).join("<p style=\"page-break-before:always\"></p>");
         fs::write(&html, format!("<html><body>{body}</body></html>")).unwrap();
         let output = Command::new("mutool").args(["convert", "-o"]).arg(path).arg(&html).output().unwrap();
         assert!(output.status.success());
@@ -1149,7 +1149,7 @@ mod tests {
         let Some(_) = programs() else { return };
         let dir = folder("quality");
         let (clip, picture) = (dir.join("a.mkv"), dir.join("b.png"));
-        ffmpeg("-f lavfi -i testsrc=d=1:s=640x480:r=10 -f lavfi -i anoisesrc=d=1 -pix_fmt yuv420p", &clip);
+        ffmpeg("-f lavfi -i testsrc2=d=1:s=1000x100:r=10,noise=alls=20:allf=t -f lavfi -i anoisesrc=d=1 -pix_fmt yuv420p", &clip);
         ffmpeg("-f lavfi -i testsrc2=d=1:s=640x480 -frames:v 1", &picture);
         for (source, to) in [
             (&clip, Mp3), (&clip, M4a), (&clip, Ogg), (&clip, Opus), (&clip, Avi), (&clip, Gif),
@@ -1229,7 +1229,7 @@ mod tests {
         let output = Command::new("ffmpeg")
             .args(["-loglevel", "error", "-i"])
             .arg(file)
-            .args(["-vf", "crop=1:1", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .args(["-vf", "format=rgb24,crop=1:1", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .output()
             .unwrap();
         output.stdout
@@ -1541,7 +1541,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = folder("chatty");
         let noisy = dir.join("mutool");
-        let script = "#!/bin/sh\nprintf '\\377\\n' >&2\nyes no | head -c 500000 >&2\nyes no | head -c 500000\necho \"error: cannot use $4\" >&2\nexit 1\n";
+        let script = "#!/bin/sh\nprintf '\\377\\n' >&2\nyes no | head -c 600000 >&2\nyes no | head -c 500000\necho \"error: cannot use $4\" >&2\nexit 1\n";
         fs::write(&noisy, script).unwrap();
         fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(dir.join("a.txt"), "x").unwrap();
