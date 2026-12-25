@@ -34,6 +34,7 @@ project uses [Semantic Versioning](https://semver.org/).
 - The app installs `yt-dlp` and `ffmpeg` itself and checks each download's fingerprint
   before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
   which checked nothing, is gone.
+- Building from source needs Rust 1.88 or newer, which the libraries already required.
 
 ### Fixed
 
