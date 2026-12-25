@@ -13,14 +13,32 @@ project uses [Semantic Versioning](https://semver.org/).
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
+- **More from a video page**: a video can be saved at a chosen height, as MP3 or M4A, as
+  only a part of it, and with subtitles inside it or in a file beside it. Playlists are
+  read too, up to 500 videos. The proxy setting now counts for video pages as well.
 
 ### Changed
 
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
+- `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the
+  app's own folder (`%LOCALAPPDATA%\PookyeDM\tools`), then `tools` beside the app, then
+  `PATH`. Loose copies beside the app or in the folder it was started from are no longer
+  used.
+- The app installs `yt-dlp` and `ffmpeg` itself and checks each download's fingerprint
+  before using it. The launcher no longer fetches them, and `scripts/fetch-tools.ps1`,
+  which checked nothing, is gone.
+- Videos are fetched eight pieces at a time, and your own yt-dlp settings file no longer
+  changes what the app downloads.
 
 ### Fixed
 
+- The progress of a video counts its picture and sound as one, so it no longer stands
+  still for the sound. Common reasons for a failure, such as a private video or one that
+  needs signing in, are given in plain words.
+- Two videos started in the same second no longer share a working folder, where one could
+  delete the other's file. A video that was stopped while being finished no longer
+  appears in the folder after all.
 - When a connection breaks on a site without resume support, the rest of the file is no
   longer written in the wrong place. The download starts over from zero, and fails with
   a reason if the connection keeps breaking. A site that gives no size and ends the
