@@ -302,8 +302,9 @@ written from scratch for this project, with the logo's palette as the visual ide
 Paste a YouTube, Vimeo, Dailymotion, TikTok, X/Twitter, Reddit, Twitch, TED, Bilibili
 or archive.org page like any other link. Pookye asks `yt-dlp` for the page, downloads
 the best picture and sound it offers, and remuxes the result into a fast-start `.mp4`
-with `ffmpeg`. Both tools are found in `tools` beside the executable first, then on
-`PATH`.
+with `ffmpeg`. Each tool is looked for in the app's own folder,
+`%LOCALAPPDATA%\PookyeDM\tools`, then in `tools` beside the executable, then on `PATH`.
+The two don't have to be in the same place.
 
 The launcher keeps them there for you: the first run of **`Run Pookye DM.cmd`** calls
 `scripts/fetch-tools.ps1`, which downloads `yt-dlp.exe` and `ffmpeg.exe` into
