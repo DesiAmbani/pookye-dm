@@ -88,8 +88,11 @@ fn row(ui: &mut egui::Ui, conversion: &Conversion) -> Option<Wish> {
         ),
         State::Done(result) => (
             result,
-            format!("From {}", file_name(&conversion.source)),
-            brand::DIM,
+            match conversion.note() {
+                Some(note) => note.to_string(),
+                None => format!("From {}", file_name(&conversion.source)),
+            },
+            if conversion.note().is_some() { brand::ACCENT } else { brand::DIM },
         ),
         State::Failed(reason) => (
             &conversion.source,

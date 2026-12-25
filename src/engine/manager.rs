@@ -714,7 +714,11 @@ impl Manager {
             .iter()
             .find(|job| job.id == id)
             .filter(|job| !job.status.is_active())
-            .and_then(|job| job.own_file());
+            .and_then(|job| job.own_file())
+            // Once the file was gone, a newer download may have taken its name.
+            .filter(|path| {
+                !self.jobs.iter().any(|job| job.id != id && job.own_file().as_ref() == Some(path))
+            });
         if let Some(path) = path {
             let _ = std::fs::remove_file(path);
         }
@@ -755,6 +759,20 @@ impl Manager {
             "jobs": jobs
         })
         .to_string()
+    }
+
+    /// Stops the programs that fetch videos, for when the app closes: they would go on
+    /// without it. True while one still runs.
+    pub fn stop_programs(&self) -> bool {
+        let running = |job: &&Job| {
+            job.is_video && job.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+        };
+        let mut any = false;
+        for job in self.jobs.iter().filter(running) {
+            job.progress.cancel.store(true, Ordering::Relaxed);
+            any = true;
+        }
+        any
     }
 
     /// Whether anything would be lost by closing now.

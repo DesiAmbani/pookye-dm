@@ -1022,9 +1022,10 @@ impl eframe::App for App {
             install.stop();
         }
         let asked = Instant::now();
-        while (self.converting() > 0
+        while (self.manager.stop_programs()
+            || self.converting() > 0
             || self.installing.as_ref().is_some_and(|install| install.result().is_none()))
-            && asked.elapsed() < Duration::from_secs(3)
+            && asked.elapsed() < Duration::from_secs(5)
         {
             std::thread::sleep(Duration::from_millis(20));
         }

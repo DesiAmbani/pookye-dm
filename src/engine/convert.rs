@@ -15,9 +15,9 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use super::download::unique_path;
-use super::{epub, now_secs};
+use super::download::{cut_name, move_unique};
 use super::tools::{command, kill};
+use super::{epub, now_secs};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -88,6 +88,8 @@ pub struct Conversion {
     pub quality: Quality,
     state: Mutex<State>,
     stopping: AtomicBool,
+    /// The programs complained about the source, and still made something of it.
+    doubtful: AtomicBool,
 }
 
 /// What a file is, by its extension.
@@ -245,11 +247,18 @@ impl Conversion {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-        pub fn state(&self) -> State {
+    pub fn state(&self) -> State {
         self.lock().clone()
     }
 
-        pub fn stop(&self) {
+    /// What to know about a result that may not be whole.
+    pub fn note(&self) -> Option<&'static str> {
+        self.doubtful
+            .load(Ordering::Relaxed)
+            .then_some("The original looks cut off or damaged, so this may be too")
+    }
+
+    pub fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
         let mut state = self.lock();
         if *state == State::Waiting {
@@ -299,6 +308,7 @@ impl Converter {
             quality,
             state: Mutex::new(State::Waiting),
             stopping: AtomicBool::new(false),
+            doubtful: AtomicBool::new(false),
         });
         let _ = self.queue.send((conversion.clone(), programs));
         conversion
@@ -313,7 +323,25 @@ fn damaged(source: &Path) -> String {
 }
 
 fn cannot_save(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::StorageFull {
+        return "The disk is full".to_string();
+    }
     format!("Can't save in this folder: {error}")
+}
+
+/// Whether the last KB of a file has these words, also in UTF-16. True when it can't be
+/// read, since that is not a reason to call it cut off.
+fn ends_with(file: &Path, words: &str) -> bool {
+    let read = || -> io::Result<Vec<u8>> {
+        let mut file = File::open(file)?;
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(1024)))?;
+        let mut end = Vec::new();
+        file.take(1024).read_to_end(&mut end)?;
+        end.retain(|byte| *byte != 0);
+        Ok(end)
+    };
+    read().map_or(true, |end| end.windows(words.len()).any(|part| part == words.as_bytes()))
 }
 
 /// Makes the new file in a work folder, then gives it a free name.
@@ -325,7 +353,7 @@ fn convert(conversion: &Conversion, programs: &Programs) -> Result<PathBuf, Stri
         return Err(format!("This file can't become {}", to.label()));
     }
     let length = File::open(&source).and_then(|file| file.metadata()).map_err(cannot_open)?.len();
-    if length == 0 {
+    if length == 0 || kind(&source) == Some(Kind::Book) && extension(&source) == "fb2" && !ends_with(&source, "FictionBook>") {
         return Err(damaged(&source));
     }
     let (Some(folder), Some(stem)) = (source.parent(), source.file_stem()) else {
@@ -338,7 +366,8 @@ fn convert(conversion: &Conversion, programs: &Programs) -> Result<PathBuf, Stri
         if conversion.stopping() {
             return Err(String::new());
         }
-        publish(&made, folder, &stem.to_string_lossy(), to)
+        // Leaves room for the longest addition, " pages (9999)", and the ending.
+        publish(&made, folder, cut_name(&stem.to_string_lossy(), 255 - 24), to)
     });
     tidy(&dir);
     result
@@ -352,20 +381,20 @@ fn publish(made: &Path, folder: &Path, stem: &str, to: Format) -> Result<PathBuf
         let name = format!("{stem} pages");
         let mut target = folder.join(&name);
         let mut n = 1;
-        while target.exists() {
+        loop {
+            // The second look is for a name that was taken in between.
+            if !target.exists() {
+                match fs::rename(made, &target) {
+                    Ok(()) => return Ok(target),
+                    Err(error) if !target.exists() => return Err(cannot_save(error)),
+                    Err(_) => {}
+                }
+            }
             target = folder.join(format!("{name} ({n})"));
             n += 1;
         }
-        fs::rename(made, &target).map_err(cannot_save)?;
-        return Ok(target);
     }
-    let target = unique_path(folder, &format!("{stem}.{}", to.extension()));
-    File::create_new(&target).map_err(cannot_save)?;
-    fs::rename(made, &target).map_err(|error| {
-        let _ = fs::remove_file(&target);
-        cannot_save(error)
-    })?;
-    Ok(target)
+    move_unique(made, folder, &format!("{stem}.{}", to.extension())).map_err(cannot_save)
 }
 
 /// Windows can hold on to the files of a stopped program for a moment.
@@ -391,6 +420,9 @@ const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 // What the programs say about a file that ends too soon or has pieces missing,
 // while still reporting success.
 const CUT_MEDIA: &[&str] = &["partial file", "File ended prematurely"];
+/// These formats have no fixed end, so what is there is kept, with a note.
+const DOUBTFUL_MEDIA: &[&str] =
+    &["corrupt", "damaged at", "filesize and duration do not match", "Invalid data found"];
 const CUT_PICTURE: &[&str] = &["overread ", "LZW decode failed"];
 const CUT_PDF: &[&str] = &["page tree"];
 const CUT_JPEG: &[&str] = &["premature end of file in jpeg"];
@@ -456,6 +488,7 @@ impl Job<'_> {
             }
             (Some(Kind::Pdf), Format::Epub) => {
                 let mutool = self.programs.mutool.as_ref().ok_or("This needs MuPDF")?;
+                self.pages()?;
                 let title = self.source.file_stem().unwrap_or_default().to_string_lossy();
                 let progress = |part: f32| self.progress(part.into());
                 let stop = &self.conversion.stopping;
@@ -469,7 +502,10 @@ impl Job<'_> {
             (Some(Kind::Book), Format::Txt) => self.text(&out, None)?,
             (Some(Kind::Book | Kind::Text), _) => {
                 let mut cmd = self.mutool("convert")?;
-                cmd.args(["-o", &out]).arg(self.source);
+                // Without this, a long word runs off the page and is lost.
+                fs::write(self.dir.join("wrap.css"), "body,pre,p{overflow-wrap:break-word}")
+                    .map_err(cannot_save)?;
+                cmd.args(["-U", "wrap.css", "-o", &out]).arg(self.source);
                 self.book(cmd, |_| {})?;
             }
             _ => self.media(&out)?,
@@ -595,7 +631,7 @@ impl Job<'_> {
             _ => false,
         };
         let mut cmd = self.ffmpeg()?;
-        cmd.args(["-loglevel", "error", "-progress", "pipe:1", "-nostats"]);
+        cmd.args(["-loglevel", "warning", "-progress", "pipe:1", "-nostats"]);
         if copies {
             // AVI files don't store the times that MKV insists on.
             cmd.args(["-fflags", "+genpts"]);
@@ -621,7 +657,7 @@ impl Job<'_> {
         match to {
             Format::Mp3 => cmd.args(["-c:a", "libmp3lame", "-q:a", self.pick(["5", "2", "0"])]),
             Format::M4a => cmd.args(["-c:a", "aac", "-b:a", self.pick(["128k", "192k", "256k"])]),
-            Format::Wav => cmd.args(["-c:a", "pcm_s16le"]),
+            Format::Wav => cmd.args(["-c:a", "pcm_s16le", "-rf64", "auto"]),
             Format::Flac => cmd.args(["-c:a", "flac"]),
             Format::Ogg => cmd.args(["-c:a", "libvorbis", "-q:a", self.pick(["3", "5", "8"])]),
             Format::Opus => cmd
@@ -645,12 +681,19 @@ impl Job<'_> {
         };
         if matches!(to, Format::Mp4 | Format::Mov) {
             cmd.args(["-movflags", "+faststart"]);
+            if copies && about.picture.as_deref() == Some("hevc") {
+                // Apple's players open HEVC only under this name.
+                cmd.args(["-tag:v", "hvc1"]);
+            }
         }
         cmd.arg(out);
 
         let whole = about.seconds.map(|seconds| if to == Format::Gif { seconds.min(30.0) } else { seconds });
         let mut reached = None;
         self.must(cmd, CUT_MEDIA, |line| {
+            if DOUBTFUL_MEDIA.iter().any(|words| line.contains(words)) {
+                self.conversion.doubtful.store(true, Ordering::Relaxed);
+            }
             let Some(time) = line.strip_prefix("out_time_us=").and_then(|time| time.parse::<f64>().ok()) else {
                 return;
             };
@@ -666,6 +709,9 @@ impl Job<'_> {
         {
             if reached + 1.0 < whole * 0.9 {
                 return Err(damaged(self.source));
+            }
+            if reached + 1.0 < whole {
+                self.conversion.doubtful.store(true, Ordering::Relaxed);
             }
         }
         Ok(())
@@ -702,7 +748,14 @@ impl Job<'_> {
     fn picture_to_pdf(&self, out: &str) -> Result<(), String> {
         let mut cmd = self.mutool("convert")?;
         cmd.args(["-o", out]);
-        if mutool_reads(self.source) {
+        // A picture is not always what its name says, and mutool goes by the name.
+        let mut start = [0; 3];
+        let _ = File::open(self.source).and_then(|mut file| file.read_exact(&mut start));
+        let as_named = match extension(self.source).as_str() {
+            "png" => start == *b"\x89PN",
+            _ => start == [0xFF, 0xD8, 0xFF],
+        };
+        if mutool_reads(self.source) && as_named {
             cmd.arg(self.source);
         } else {
             self.copy_source()?;
@@ -721,12 +774,15 @@ impl Job<'_> {
         let mut cmd = self.mutool("info")?;
         cmd.arg("-M").arg(self.source);
         let mut pages = 0;
+        let mut repaired = false;
         self.must(cmd, CUT_PDF, |line| {
+            repaired |= line.contains("trying to repair broken xref");
             if let Some(count) = line.strip_prefix("Pages: ").and_then(|count| count.parse().ok()) {
                 pages = count;
             }
         })?;
-        if pages == 0 {
+        // Many whole PDFs need a repair, but one without its end lost pages too.
+        if pages == 0 || repaired && !ends_with(self.source, "%%EOF") {
             return Err(damaged(self.source));
         }
         Ok(pages)
@@ -833,12 +889,16 @@ fn reason(last: &[String], source: &Path) -> String {
         "cannot detect document format",
         "cannot tell in file",
         "no objects found",
+        "invalid key in dict",
         "premature end",
         "unknown image file format",
     ];
     // Follow-ups that only repeat that something went wrong.
     const EMPTY_WORDS: &[&str] = &[
         "warning: ",
+        "Guessed Channel Layout",
+        "Estimating duration",
+        "deprecated",
         "Conversion failed!",
         "Error while filtering",
         "Error submitting",
@@ -1126,7 +1186,7 @@ mod tests {
             ("a.mobi", mobi(0), 2),
             ("a.fb2", fb2.as_bytes().to_vec(), 2),
             ("a.txt", b"Pookye page".to_vec(), 1),
-            ("a.pdf", Vec::new(), 3),
+            ("a.pdf", Vec::new(), 4),
         ] {
             let dir = folder(&format!("documents-{name}"));
             let source = dir.join(name);
@@ -1138,6 +1198,96 @@ mod tests {
             converts_to_everything(&source, expected);
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// Pages first and what is on them last, with no table of contents: the layout of
+    /// which half still opens, as blank pages.
+    #[test]
+    fn a_cut_pdf_is_refused_and_a_sloppy_whole_one_is_not() {
+        let Some(_) = programs() else { return };
+        let mut pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 3/Kids[3 0 R 4 0 R 5 0 R]>>endobj\n".to_string();
+        for page in 0..3 {
+            pdf += &format!("{} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F 9 0 R>>>>/Contents {} 0 R>>endobj\n", page + 3, page + 6);
+        }
+        pdf += "9 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n";
+        for page in 0..3 {
+            let content = "BT /F 12 Tf 20 100 Td (Pookye page) Tj ET\n".repeat(20);
+            pdf += &format!("{} 0 obj<</Length {}>>stream\n{content}endstream endobj\n", page + 6, content.len());
+        }
+        pdf += "trailer<</Root 1 0 R/Size 10>>\n%%EOF\n";
+        let dir = folder("cut-pdf");
+        fs::write(dir.join("whole.pdf"), &pdf).unwrap();
+        fs::write(dir.join("cut.pdf"), &pdf[..pdf.len() * 6 / 10]).unwrap();
+        for to in [Png, Txt, Epub] {
+            assert!(matches!(convert(&dir.join("cut.pdf"), to, Quality::Best), State::Failed(_)), "{to:?}");
+        }
+        done(&dir.join("whole.pdf"), Txt);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn half_an_fb2_is_refused() {
+        let Some(_) = programs() else { return };
+        let dir = folder("cut-fb2");
+        let book = r#"<?xml version="1.0"?><FictionBook><body><section><p>Pookye page</p></section></body></FictionBook>"#;
+        let wide: Vec<u8> = book.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        fs::write(dir.join("wide.fb2"), wide).unwrap();
+        fs::write(dir.join("cut.fb2"), &book[..book.len() - 20]).unwrap();
+        assert!(ends_with(&dir.join("wide.fb2"), "FictionBook>"));
+        assert!(matches!(convert(&dir.join("cut.fb2"), Txt, Quality::Best), State::Failed(_)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_as_long_as_allowed_still_gets_its_number() {
+        let Some(_) = programs() else { return };
+        let dir = folder("long-name");
+        let source = dir.join(format!("{}.wav", "n".repeat(251)));
+        ffmpeg("-f lavfi -i sine=d=1", &source);
+        assert_ne!(done(&source, Flac), done(&source, Flac));
+        let book = dir.join(format!("{}.pdf", "p".repeat(251)));
+        pdf(&dir.join("short.pdf"), 2);
+        fs::rename(dir.join("short.pdf"), &book).unwrap();
+        assert_ne!(done(&book, Png), done(&book, Png));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_word_wider_than_the_page_is_kept_whole() {
+        let Some(_) = programs() else { return };
+        let dir = folder("wide-word");
+        fs::write(dir.join("a.txt"), "Q".repeat(3000)).unwrap();
+        let text = done(&done(&dir.join("a.txt"), Pdf), Txt);
+        assert_eq!(fs::read_to_string(text).unwrap().matches('Q').count(), 3000);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sound_that_was_cut_off_is_kept_with_a_note() {
+        let Some(_) = programs() else { return };
+        let dir = folder("note");
+        for name in ["a.mp3", "a.wav"] {
+            let source = dir.join(name);
+            ffmpeg("-f lavfi -i sine=d=60", &source);
+            for (part, noted) in [(100, false), (95, true)] {
+                let bytes = fs::read(&source).unwrap();
+                fs::write(&source, &bytes[..bytes.len() * part / 100]).unwrap();
+                let made = Converter::new().add(source.clone(), Flac, Quality::Best, programs().unwrap());
+                assert!(matches!(finish(&made), State::Done(_)), "{name} {part}: {:?}", made.state());
+                assert_eq!(made.note().is_some(), noted, "{name} {part}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_with_the_wrong_name_becomes_a_pdf() {
+        let Some(_) = programs() else { return };
+        let dir = folder("misnamed");
+        ffmpeg(PICTURE, &dir.join("a.webp"));
+        fs::rename(dir.join("a.webp"), dir.join("a.jpg")).unwrap();
+        assert_is(&done(&dir.join("a.jpg"), Pdf), Pdf);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1537,7 +1687,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = folder("chatty");
         let noisy = dir.join("mutool");
-        let script = "#!/bin/sh\nprintf '\\377\\n' >&2\nyes no | head -c 600000 >&2\nyes no | head -c 500000\necho \"error: cannot use $4\" >&2\nexit 1\n";
+        let script = "#!/bin/sh\nprintf '\\377\\n' >&2\nyes no | head -c 600000 >&2\nyes no | head -c 500000\necho \"error: cannot use $6\" >&2\nexit 1\n";
         fs::write(&noisy, script).unwrap();
         fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(dir.join("a.txt"), "x").unwrap();

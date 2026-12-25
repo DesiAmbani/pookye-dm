@@ -138,6 +138,18 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// The start of a name, at most `most` long the way the file system counts: Windows in
+/// UTF-16 units, others in bytes. Both allow 255.
+pub(crate) fn cut_name(name: &str, most: usize) -> &str {
+    let size = |letter: char| if cfg!(windows) { letter.len_utf16() } else { letter.len_utf8() };
+    let mut used = 0;
+    let end = name.char_indices().find(|(_, letter)| {
+        used += size(*letter);
+        used > most
+    });
+    end.map_or(name, |(end, _)| name[..end].trim_end())
+}
+
 pub(crate) fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -146,8 +158,15 @@ pub(crate) fn sanitize_name(name: &str) -> String {
             c if (c as u32) < 0x20 => '_',
             c => c,
         })
-        .take(180)
         .collect();
+    // The ending says what opens the file, so a long name is cut before it.
+    const MOST: usize = 180;
+    let cleaned = match cleaned.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() <= 10 && !ext.contains(' ') => {
+            format!("{}.{ext}", cut_name(stem, MOST - ext.len() - 1))
+        }
+        _ => cut_name(&cleaned, MOST).to_string(),
+    };
     // Windows drops dots and spaces at the end, so the file would get another name
     // than the one kept here. Cut first: the cut can leave one at the end.
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
@@ -214,6 +233,17 @@ fn create_unique(folder: &Path, name: &str) -> std::io::Result<(File, PathBuf)> 
             result => return result.map(|file| (file, path)),
         }
     }
+}
+
+/// Moves a finished file to `name` or a free name like it. The name is claimed first, so
+/// nothing that turns up in the meantime is replaced.
+pub(crate) fn move_unique(made: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let (file, target) = create_unique(folder, name)?;
+    drop(file);
+    std::fs::rename(made, &target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&target);
+    })?;
+    Ok(target)
 }
 
 /// What a probe learned about a link, before any bytes are downloaded.
@@ -887,8 +917,9 @@ mod tests {
         assert_eq!(sanitize_name(" . setup.exe. . "), "setup.exe");
         assert_eq!(sanitize_name(". ."), "download");
         let long = "a".repeat(179);
-        assert_eq!(sanitize_name(&format!("{long}.exe")), long);
-        assert_eq!(sanitize_name(&format!("{long} b.exe")), long);
+        // The cut itself can leave a dot or a space at the end.
+        assert_eq!(sanitize_name(&format!("{long}. and more words")), long);
+        assert_eq!(sanitize_name(&format!("{long} and more words")), long);
     }
 
     #[test]
@@ -1101,6 +1132,15 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_ending() {
+        let long = format!("{}.mp4", "\u{995}".repeat(300));
+        let name = sanitize_name(&long);
+        assert!(name.ends_with(".mp4") && name.len() <= 180, "{name}");
+        assert!(sanitize_name(&"a".repeat(300)).len() == 180);
+        assert_eq!(sanitize_name("v1. a sentence"), "v1. a sentence");
     }
 
     #[test]

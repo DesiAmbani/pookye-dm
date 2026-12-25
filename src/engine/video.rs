@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::download::{sanitize_name, set_error, unique_path};
+use super::download::{move_unique, sanitize_name, set_error};
 use super::tools::{command, kill, path, Tool};
 use super::{now_secs, Progress};
 
@@ -292,7 +292,7 @@ fn failure(stderr: &[u8]) -> String {
         "There is no video on this page that yt-dlp can read"
     } else if has(&["getaddrinfo", "failed to resolve", "timed out", "failed to establish"]) {
         "Couldn't reach the site. Check the connection"
-    } else if has(&["latest version", "unable to extract", "nsig", "http error 403"])
+    } else if has(&["latest version", "unable to extract", "nsig", "http error 403", "no such option"])
         || has(&["requested format is not available"])
     {
         // yt-dlp adds "make sure you are using the latest version" when a page surprises it.
@@ -340,7 +340,8 @@ fn common_args(tools: &Tools, proxy: Option<&str>) -> Vec<OsString> {
 fn selector(height: u32) -> String {
     format!(
         "bv*[height={height}][ext=mp4]+ba[ext=m4a]/bv*[height={height}]+ba/\
-         bv*[height<={height}][ext=mp4]+ba[ext=m4a]/bv*[height<={height}]+ba/b[height<={height}]"
+         bv*[height<={height}][ext=mp4]+ba[ext=m4a]/bv*[height<={height}]+ba/b[height<={height}]/\
+         bv*+ba/b"
     )
 }
 
@@ -976,13 +977,11 @@ fn run(
     }
 
     let unsaved = |e: std::io::Error| format!("couldn't save the video: {e}");
-    let target = unique_path(&job.folder, &name);
-    std::fs::rename(&made, &target).map_err(unsaved)?;
+    let target = move_unique(&made, &job.folder, &name).map_err(unsaved)?;
     if let (Some(file), Some(wanted)) = (subtitles, wanted.filter(|wanted| !wanted.inside)) {
         let beside = target.with_extension(format!("{}.srt", sanitize_name(&wanted.code)));
         let beside = beside.file_name().map(|name| name.to_string_lossy().to_string());
-        let beside = unique_path(&job.folder, &beside.unwrap_or_default());
-        std::fs::rename(file, beside).map_err(unsaved)?;
+        move_unique(&file, &job.folder, &beside.unwrap_or_default()).map_err(unsaved)?;
     }
     if let Some(name) = target.file_name() {
         show(&name.to_string_lossy());
@@ -1057,7 +1056,7 @@ pub fn supervisor(
             set_error(&progress, message);
         }
     }
-    progress.finished.store(true, Ordering::Relaxed);
+    progress.finished.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -1251,7 +1250,7 @@ mod tests {
         let made = args(Some(&choice), None);
         let format = &made[made.iter().position(|arg| arg == "-f").unwrap() + 1];
         assert!(format.ends_with(
-            "/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]"
+            "/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"
         ));
         assert!(format.starts_with("bv*[height=720][ext=mp4]+ba[ext=m4a]/"));
         assert!(holds(&made, &["--download-sections", "*130-585", "--force-keyframes-at-cuts"]));

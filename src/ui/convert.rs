@@ -70,8 +70,10 @@ fn kind(file: &Path) -> &'static str {
 }
 
 /// The heading over the quality choice, or None when this format has none.
-fn quality_heading(group: Group, to: Format) -> Option<&'static str> {
+fn quality_heading(file: &Path, group: Group, to: Format) -> Option<&'static str> {
     match group {
+        // It sets how large the page is drawn.
+        _ if kind(file) == "PDF" && group == Group::Image => Some("Picture quality"),
         Group::Audio if to.has_quality() => Some("Sound quality"),
         Group::Video if to.has_quality() => Some("Video quality"),
         // A picture turned into a GIF has no quality, a video has.
@@ -202,7 +204,7 @@ fn panel(app: &mut App, ui: &mut Ui, form: &mut Form) -> (bool, Option<Format>) 
             }
         });
     }
-    if let Some(heading) = quality_heading(group_of_choice, to) {
+    if let Some(heading) = quality_heading(&form.file, group_of_choice, to) {
         ui.add_space(12.0);
         widgets::section_label(ui, heading);
         chips(ui, |ui| {
@@ -315,10 +317,12 @@ mod tests {
 
     #[test]
     fn quality_is_asked_only_where_it_changes_the_result() {
-        assert_eq!(quality_heading(Group::Audio, Format::Mp3), Some("Sound quality"));
-        assert_eq!(quality_heading(Group::Audio, Format::Wav), None);
-        assert_eq!(quality_heading(Group::Video, Format::Gif), Some("Video quality"));
-        assert_eq!(quality_heading(Group::Image, Format::Gif), None);
-        assert_eq!(quality_heading(Group::Document, Format::Pdf), None);
+        assert_eq!(quality_heading(Path::new("a.png"), Group::Audio, Format::Mp3), Some("Sound quality"));
+        assert_eq!(quality_heading(Path::new("a.png"), Group::Audio, Format::Wav), None);
+        assert_eq!(quality_heading(Path::new("a.png"), Group::Video, Format::Gif), Some("Video quality"));
+        assert_eq!(quality_heading(Path::new("a.png"), Group::Image, Format::Gif), None);
+        let page = Path::new("a.pdf");
+        assert_eq!(quality_heading(page, Group::Image, Format::Png), Some("Picture quality"));
+        assert_eq!(quality_heading(Path::new("a.png"), Group::Document, Format::Pdf), None);
     }
 }
