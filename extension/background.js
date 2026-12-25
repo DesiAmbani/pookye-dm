@@ -3,6 +3,8 @@
 // Ports the Pookye DM desktop app listens on, in the order it tries them.
 const PORTS = [19330, 19331, 19332];
 const PING_TIMEOUT_MS = 1200;
+// The browser waits for the hand-off, so an app that hangs is given up on.
+const HANDOFF_TIMEOUT_MS = 5000;
 
 async function portOf(port) {
   try {
@@ -55,6 +57,7 @@ async function handOff(url, fileName, referer) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
     });
     if (!response.ok) return false;
     const body = await response.json();
@@ -65,6 +68,7 @@ async function handOff(url, fileName, referer) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: body.token }),
+        signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
       });
       return confirmed.ok;
     }
