@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Label, Order, Pos2, Rect, RichText, Sense, Shape, Stroke,
+    self, Align2, Color32, CornerRadius, Label, Order, Pos2, Rect, RichText, Shape, Stroke,
     Ui, Vec2,
 };
 
@@ -107,20 +107,7 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     let Some(mut form) = app.convert.take() else { return };
 
     let screen = ctx.screen_rect();
-    // Below the title bar, so the window can still be moved and closed.
-    let page = Rect::from_min_max(screen.min + Vec2::new(0.0, brand::TITLE_H), screen.max);
-    let outside = egui::Area::new(egui::Id::new("convert-dim"))
-        .order(Order::Middle)
-        .fixed_pos(page.min)
-        .show(ctx, |ui| {
-            ui.painter().with_clip_rect(screen).rect_filled(
-                screen,
-                CornerRadius::ZERO,
-                Color32::from_black_alpha(140),
-            );
-            ui.allocate_response(page.size(), Sense::click()).clicked()
-        })
-        .inner;
+    let outside = widgets::backdrop(ctx, "convert-dim");
 
     let now = ctx.input(|input| input.time);
     let outside = *form.opened.get_or_insert(now) != now && outside;

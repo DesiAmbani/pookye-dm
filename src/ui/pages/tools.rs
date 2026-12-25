@@ -121,7 +121,9 @@ pub(super) fn card(app: &mut App, ui: &mut egui::Ui) {
             // One at a time, so the other buttons wait.
             if idle && pill(ui, label, Pill::Quiet) {
                 let proxy = app.settings.active_proxy();
-                card.installing = Some(tools::install(&[*tool], proxy));
+                let installing = tools::install(&[*tool], proxy);
+                app.installing_tool = Some(installing.clone());
+                card.installing = Some(installing);
                 card.which = index;
                 card.error = None;
             }

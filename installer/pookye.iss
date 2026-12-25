@@ -60,6 +60,7 @@ Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\PookyeDM\tools"
+Type: filesandordirs; Name: "{localappdata}\PookyeDM\update"
 Type: dirifempty; Name: "{localappdata}\PookyeDM"
 
 [Code]

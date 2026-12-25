@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Ui, Vec2};
+use eframe::egui::{self, Align2, RichText, Ui, Vec2};
 
 use crate::store;
 use crate::widgets::{self, Pill};
@@ -57,22 +57,9 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         return;
     }
 
-    let fade = ctx.animate_bool_with_time(egui::Id::new("add-fade"), true, 0.22);
-    if fade <= 0.001 {
-        ctx.request_repaint();
-    }
-
-    // Dim the window behind the sheet.
     let screen = ctx.screen_rect();
-    ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Middle,
-        egui::Id::new("add-dim"),
-    ))
-    .rect_filled(
-        screen,
-        CornerRadius::ZERO,
-        Color32::from_black_alpha((110.0 * fade) as u8),
-    );
+    // A click beside the sheet does nothing: it would lose what was typed.
+    widgets::backdrop(ctx, "add-dim");
 
     let mut close = false;
     let mut check = false;
@@ -83,8 +70,9 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
+        .order(egui::Order::Foreground)
         .fixed_size(Vec2::new(WIDTH, 0.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, (1.0 - fade) * 14.0))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(brand::window_frame())
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
@@ -92,8 +80,10 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
             widgets::card_title(ui, "New download");
 
             // What is between the title and the buttons scrolls in a small window.
+            let most = (screen.height() - 200.0).max(160.0);
             egui::ScrollArea::vertical()
-                .max_height((screen.height() - 200.0).max(160.0))
+                .max_height(most)
+                .min_scrolled_height(most)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(WIDTH - 12.0);

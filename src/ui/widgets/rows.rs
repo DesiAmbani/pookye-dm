@@ -138,21 +138,19 @@ pub(crate) fn download_row(
                     if let Some(error) = &job.error {
                         facts.push(error.clone());
                     }
-                    ui.label(
-                        RichText::new(facts.join("  ·  "))
-                            .size(brand::SMALL)
-                            .color(if job.error.is_some() {
-                                brand::BAD
-                            } else {
-                                brand::DIM
-                            }),
-                    );
+                    let facts = facts.join("  ·  ");
+                    // The state first, so that a long reason gives way to it.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(state_label(job.status, job.percent()))
                                 .font(brand::medium(brand::SMALL))
                                 .color(brand::MUTED),
                         );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let colour = if job.error.is_some() { brand::BAD } else { brand::DIM };
+                            let line = RichText::new(&facts).size(brand::SMALL).color(colour);
+                            ui.add(egui::Label::new(line).truncate()).on_hover_text(&facts);
+                        });
                     });
                 });
             }

@@ -860,7 +860,7 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
             .collect();
     }
 
-    let paused = saved.paused || saved.is_video;
+    let paused = saved.paused;
     Some(Job {
         id: saved.id,
         url: saved.url,
@@ -921,7 +921,7 @@ impl Job {
             networks: self.networks.clone(),
             requested_name: self.requested_name.clone(),
             is_video: self.is_video,
-            paused: self.status == Status::Paused || self.is_video,
+            paused: self.status == Status::Paused,
             total: self.progress.total(),
             ranges: self.progress.ranges.load(Ordering::Relaxed),
             segments: self
@@ -1169,6 +1169,18 @@ mod tests {
         assert!(!deletes("", 1000));
         assert!(!deletes(half, 4));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_a_video_that_was_paused_comes_back_paused() {
+        for (paused, status) in [(true, Status::Paused), (false, Status::Queued)] {
+            let text = format!(
+                r#"{{"url":"https://youtu.be/abc","file_name":"video.mp4","folder":"/tmp","is_video":true,"paused":{paused}}}"#
+            );
+            let job = restore_job(serde_json::from_str(&text).unwrap()).unwrap();
+            assert_eq!(job.status, status);
+            assert_eq!(job.saved().paused, paused);
+        }
     }
 
     #[test]

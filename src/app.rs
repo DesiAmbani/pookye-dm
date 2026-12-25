@@ -86,6 +86,8 @@ pub(crate) struct App {
     saved_at: Instant,
     /// When the unfinished queue was last written, so a kill still resumes.
     queue_saved_at: Instant,
+    /// The saved queue still lists something.
+    queue_on_disk: bool,
     pub(crate) clipboard: Option<arboard::Clipboard>,
     clipboard_checked: Instant,
     last_clipboard: String,
@@ -138,6 +140,8 @@ pub(crate) struct App {
     gone_at: Option<Instant>,
     /// The install that is running, or the one that failed last.
     pub(crate) installing: Option<Arc<engine::tools::Installing>>,
+    /// The one started on the Settings page, which keeps the rest of its state.
+    pub(crate) installing_tool: Option<Arc<engine::tools::Installing>>,
     converter: Converter,
     /// This session's conversions, newest first.
     pub(crate) conversions: Vec<Arc<Conversion>>,
@@ -193,6 +197,7 @@ impl App {
             dirty: false,
             saved_at: Instant::now(),
             queue_saved_at: Instant::now(),
+            queue_on_disk: true,
             clipboard,
             clipboard_checked: Instant::now(),
             last_clipboard: String::new(),
@@ -225,6 +230,7 @@ impl App {
             gone_rx: None,
             gone_at: None,
             installing: None,
+            installing_tool: None,
             converter: Converter::new(),
             conversions: Vec::new(),
             announced: HashSet::new(),
@@ -391,7 +397,12 @@ impl App {
 
     /// What closing the app now would interrupt.
     pub(crate) fn busy(&self) -> bool {
-        self.manager.downloading_count() > 0 || self.converting() > 0
+        self.manager.downloading_count() > 0 || self.converting() > 0 || self.fetching_tools()
+    }
+
+    fn fetching_tools(&self) -> bool {
+        let running = |install: &Arc<engine::tools::Installing>| install.result().is_none();
+        self.installing.iter().chain(&self.installing_tool).any(running)
     }
 
     /// Closes the app and has the downloaded update installed.
@@ -939,10 +950,13 @@ impl eframe::App for App {
         // The byte map is written while anything is unfinished, so a crash or a
         // kill leaves enough behind to carry on; two seconds of lost progress is
         // the most that can be.
-        if self.manager.has_unfinished()
+        // Once more after the last one has ended, or a kill would bring it back.
+        let unfinished = self.manager.has_unfinished();
+        if (unfinished || self.queue_on_disk)
             && self.queue_saved_at.elapsed() >= Duration::from_secs(2)
         {
             self.manager.save_queue();
+            self.queue_on_disk = unfinished;
             self.queue_saved_at = Instant::now();
         }
 
@@ -1018,13 +1032,15 @@ impl eframe::App for App {
         for one in &self.conversions {
             one.stop();
         }
-        if let Some(install) = &self.installing {
+        // Its thread stops the program that reads the page.
+        self.video = None;
+        for install in self.installing.iter().chain(&self.installing_tool) {
             install.stop();
         }
         let asked = Instant::now();
         while (self.manager.stop_programs()
             || self.converting() > 0
-            || self.installing.as_ref().is_some_and(|install| install.result().is_none()))
+            || self.fetching_tools())
             && asked.elapsed() < Duration::from_secs(5)
         {
             std::thread::sleep(Duration::from_millis(20));

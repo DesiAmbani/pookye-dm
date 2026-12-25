@@ -17,7 +17,11 @@ use std::time::Duration;
 
 use super::download::{cut_name, move_unique};
 use super::tools::{command, kill};
+use super::video::clear_leftovers;
 use super::{epub, now_secs};
+
+/// How the name of a work folder starts.
+const SCRATCH: &str = ".pookye-convert-";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -359,7 +363,8 @@ fn convert(conversion: &Conversion, programs: &Programs) -> Result<PathBuf, Stri
     let (Some(folder), Some(stem)) = (source.parent(), source.file_stem()) else {
         return Err(damaged(&source));
     };
-    let dir = folder.join(format!(".pookye-convert-{}-{}-{}", std::process::id(), now_secs(), conversion.id));
+    clear_leftovers(folder, SCRATCH);
+    let dir = folder.join(format!("{SCRATCH}{}-{}-{}", std::process::id(), now_secs(), conversion.id));
     fs::create_dir(&dir).map_err(cannot_save)?;
     let job = Job { conversion, programs, source: &source, dir: &dir };
     let result = job.make().and_then(|made| {
@@ -545,8 +550,8 @@ impl Job<'_> {
     }
 
     /// Runs a program in the work folder and hands over every line it prints.
-    /// Returns whether it succeeded, with the last lines of its error output.
-    fn run(&self, mut cmd: Command, mut each: impl FnMut(&str)) -> Result<(bool, Vec<String>), String> {
+    /// The flag says whether it was error output. Returns whether it succeeded, with the last lines of its error output.
+    fn run(&self, mut cmd: Command, mut each: impl FnMut(&str, bool)) -> Result<(bool, Vec<String>), String> {
         if self.conversion.stopping() {
             return Err(String::new());
         }
@@ -578,7 +583,7 @@ impl Job<'_> {
                     // The name goes first, so its words are never taken for a message.
                     let line = line.replace(&*source, "the file");
                     let line = line.trim();
-                    each(line);
+                    each(line, is_error);
                     if is_error && !line.is_empty() {
                         if last.len() == 20 {
                             last.pop_front();
@@ -597,8 +602,9 @@ impl Job<'_> {
     /// Runs a program that must succeed, and must not say any of `cut`.
     fn must(&self, cmd: Command, cut: &[&str], mut each: impl FnMut(&str)) -> Result<(), String> {
         let mut incomplete = false;
-        let (ok, last) = self.run(cmd, |line| {
-            incomplete |= cut.iter().any(|words| line.contains(words));
+        let (ok, last) = self.run(cmd, |line, is_error| {
+            // The rest can hold the title of a book, which may say anything.
+            incomplete |= is_error && cut.iter().any(|words| line.contains(words));
             each(line);
         })?;
         if incomplete {
@@ -616,7 +622,7 @@ impl Job<'_> {
         let mut cmd = self.ffmpeg()?;
         cmd.arg("-i").arg(self.source);
         // Always "fails", because it is given nothing to make.
-        self.run(cmd, |line| about.read(line))?;
+        self.run(cmd, |line, _| about.read(line))?;
         if about.picture.is_none() && about.sound.is_none() {
             return Err(damaged(self.source));
         }

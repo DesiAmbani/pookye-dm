@@ -16,6 +16,6 @@ pub(crate) use icons::Icon;
 pub(crate) use navigation::{nav, switch};
 pub(crate) use rows::{download_row, file_tile, icon_action, past_row, status_colour, status_pill};
 pub(crate) use surfaces::{
-    card, card_title, divider, hint, metric, name_row, page_heading, page_scroll, section_label,
+    backdrop, card, card_title, divider, hint, metric, name_row, page_heading, page_scroll, section_label,
     setting,
 };

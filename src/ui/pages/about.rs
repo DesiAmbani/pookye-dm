@@ -98,7 +98,7 @@ fn updates(app: &mut App, ui: &mut egui::Ui) {
         ),
         State::Ready(version) if update::installed() => (
             format!("Version {version} is ready"),
-            "Pookye closes, installs it and opens again. Unfinished downloads carry on".to_string(),
+            "Pookye closes, installs it and opens again. Downloads carry on, videos start over".to_string(),
         ),
         State::Ready(version) => (
             format!("Version {version} is ready"),
@@ -110,9 +110,9 @@ fn updates(app: &mut App, ui: &mut egui::Ui) {
         State::Downloaded(installer) => (
             format!("Version {} is downloaded", installer.version),
             if app.converting() > 0 {
-                "Pookye has to close. Downloads carry on afterwards, but a conversion starts over"
+                "Pookye has to close. Downloads carry on and videos start over, but a conversion is lost"
             } else if app.busy() {
-                "Pookye has to close. Downloads that are running carry on afterwards"
+                "Pookye has to close. Downloads carry on afterwards, and videos start over"
             } else {
                 "Pookye closes, installs it and opens again"
             }

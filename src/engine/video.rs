@@ -848,14 +848,14 @@ impl Drop for Scratch {
 
 /// Removes what downloads left behind when the app was closed under them. A day old, so
 /// that it can't belong to another copy of the app.
-fn clear_leftovers(folder: &Path) {
+pub(super) fn clear_leftovers(folder: &Path, prefix: &str) {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-    let ours = format!("{SCRATCH}{}-", std::process::id());
+    let ours = format!("{prefix}{}-", std::process::id());
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let modified = entry.metadata().and_then(|metadata| metadata.modified());
         let age = modified.ok().and_then(|modified| modified.elapsed().ok());
-        if name.starts_with(SCRATCH) && !name.starts_with(&ours) && age.is_some_and(|age| age > DAY) {
+        if name.starts_with(prefix) && !name.starts_with(&ours) && age.is_some_and(|age| age > DAY) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -894,7 +894,7 @@ fn run(
 
     std::fs::create_dir_all(&job.folder)
         .map_err(|e| format!("could not create {}: {e}", job.folder.display()))?;
-    clear_leftovers(&job.folder);
+    clear_leftovers(&job.folder, SCRATCH);
     let scratch = Scratch::new(&job.folder)?;
 
     let mut cmd = command(&tools.yt_dlp);

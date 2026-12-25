@@ -283,11 +283,22 @@ pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
     })
 }
 
+/// Why a request got no answer, in plain words.
+fn broken(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "The site took too long to answer".to_string()
+    } else if error.is_connect() {
+        "Couldn't reach the site. Check the link and the connection".to_string()
+    } else {
+        "The site ended the connection without an answer".to_string()
+    }
+}
+
 fn probe_with(client: &Client, url: &str, context: &RequestContext) -> Result<Probe, String> {
     let response = get(client, url, context)
         .header(RANGE, "bytes=0-0")
         .send()
-        .map_err(|e| format!("could not reach the server: {e}"))?;
+        .map_err(|e| broken(&e))?;
 
     let status = response.status();
     let content_type = header_text(&response, "content-type")
@@ -526,7 +537,7 @@ impl Worker {
             .header(RANGE, format!("bytes={pos}-{last}"));
         let mut response = job
             .wait_on(segment, || request.send())
-            .map_err(|e| format!("connection failed: {e}"))?;
+            .map_err(|e| broken(&e))?;
 
         let status = response.status();
         // A whole file has to announce the size this job started with: anything
@@ -616,7 +627,7 @@ impl Worker {
                                 from the middle. Try again."
                         .to_string())
                 }
-                Err(e) => return Err(format!("transfer stalled: {e}")),
+                Err(_) => return Err("The connection broke before the file was complete".to_string()),
                 Ok(count) => count,
             };
 
@@ -1138,7 +1149,7 @@ mod tests {
     fn a_long_name_keeps_its_ending() {
         let long = format!("{}.mp4", "\u{995}".repeat(300));
         let name = sanitize_name(&long);
-        assert!(name.ends_with(".mp4") && name.len() <= 180, "{name}");
+        assert!(name.ends_with(".mp4") && name.encode_utf16().count() <= 180, "{name}");
         assert!(sanitize_name(&"a".repeat(300)).len() == 180);
         assert_eq!(sanitize_name("v1. a sentence"), "v1. a sentence");
     }

@@ -29,6 +29,25 @@ pub(crate) fn page_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Dims the app behind a sheet and keeps clicks from it. True when it was clicked.
+pub(crate) fn backdrop(ctx: &egui::Context, id: &str) -> bool {
+    let screen = ctx.screen_rect();
+    // Below the title bar, so the window can still be moved and closed.
+    let page = Rect::from_min_max(screen.min + Vec2::new(0.0, brand::TITLE_H), screen.max);
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(page.min)
+        .show(ctx, |ui| {
+            ui.painter().with_clip_rect(screen).rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_black_alpha(140),
+            );
+            ui.allocate_response(page.size(), Sense::click()).clicked()
+        })
+        .inner
+}
+
 pub(crate) fn page_heading(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.label(
         RichText::new(title)

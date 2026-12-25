@@ -45,11 +45,14 @@ impl App {
                     .corner_radius(CornerRadius::same(brand::R_CARD))
                     .inner_margin(Margin::symmetric(18, 10))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(message)
-                                .font(brand::medium(12.0))
-                                .color(tint.gamma_multiply(alpha.max(0.1))),
+                        // Laid out here: the area gives its text the width of the last one.
+                        let line = ui.painter().layout(
+                            message,
+                            brand::medium(12.0),
+                            tint.gamma_multiply(alpha.max(0.1)),
+                            440.0,
                         );
+                        ui.label(line);
                     });
             });
         ctx.request_repaint_after(Duration::from_millis(16));
