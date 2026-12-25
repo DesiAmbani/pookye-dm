@@ -11,6 +11,9 @@ project uses [Semantic Versioning](https://semver.org/).
 - **Pause on every site**: when a site can't continue from the middle, pausing keeps its
   connection open and reads only a trickle, so resuming carries on from the same byte.
   This lasts while the app is open and the site keeps the connection.
+- **Converting files, offline** (the part that does the work, not on screen yet): video,
+  sound, pictures, PDFs, ebooks and text into other common formats. The original is never
+  changed and no existing file is replaced.
 
 ### Changed
 

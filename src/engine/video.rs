@@ -125,7 +125,7 @@ pub fn find_tools() -> Option<Tools> {
 }
 
 /// A child process that never flashes a console window.
-fn command(program: &Path) -> Command {
+pub(crate) fn command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -139,7 +139,7 @@ fn command(program: &Path) -> Command {
     cmd
 }
 
-fn kill(pid: u32) {
+pub(crate) fn kill(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
