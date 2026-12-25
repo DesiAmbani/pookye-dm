@@ -305,8 +305,9 @@ pub fn keep(bytes: &[u8]) -> Result<PathBuf, String> {
 pub(super) fn forget_all_but(used: &[&TorrentChoice]) {
     for entry in fs::read_dir(kept_folder()).into_iter().flatten().flatten() {
         let path = entry.path();
-        let ours = path.extension().is_some_and(|extension| extension == "torrent");
-        if ours && !used.iter().any(|choice| choice.file == path) {
+        let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or_default();
+        // The settings files are from an app that was killed.
+        if matches!(ending, "torrent" | "conf") && !used.iter().any(|choice| choice.file == path) {
             let _ = fs::remove_file(path);
         }
     }
@@ -687,15 +688,17 @@ fn fetch(
                 limit = rate;
             }
         }
-        let keys = json!(["status", "completedLength", "uploadSpeed", "connections", "errorCode"]);
+        let keys = json!(["status", "completedLength", "totalLength", "uploadSpeed", "connections", "errorCode"]);
         match remote.ask("aria2.tellStatus", json!([gid, keys])) {
             Some(status) => {
                 answered = Some(Instant::now());
                 let number = |key: &str| -> u64 {
                     status[key].as_str().and_then(|text| text.parse().ok()).unwrap_or(0)
                 };
-                // Whole pieces are counted, also the ends that lie in files nobody ticked.
-                progress.bytes.store(number("completedLength").min(total), Ordering::Relaxed);
+                // aria2 counts whole pieces, also the ends that lie in files nobody ticked.
+                let part = number("completedLength") as f64 / number("totalLength").max(1) as f64;
+                let bytes = (part.min(1.0) * total as f64) as u64;
+                progress.bytes.store(bytes, Ordering::Relaxed);
                 progress.people.store(number("connections") as u32, Ordering::Relaxed);
                 progress.sharing.store(number("uploadSpeed"), Ordering::Relaxed);
                 match status["status"].as_str() {

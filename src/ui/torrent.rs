@@ -26,7 +26,7 @@ use crate::{brand, picker, App, Page};
 
 /// The sheet's width, and the height of everything in it but the file list.
 const WIDTH: f32 = 720.0;
-const AROUND_LIST: f32 = 284.0;
+const AROUND_LIST: f32 = 260.0;
 const ROW: f32 = 32.0;
 /// More files than this get a filter field.
 const FILTER_FROM: usize = 20;
@@ -311,7 +311,8 @@ pub(crate) fn draw(app: &mut App, ctx: &egui::Context) {
     let width = if choosing { WIDTH } else { 560.0 };
     egui::Area::new(egui::Id::new(("torrent", choosing)))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        // In the middle of what the title bar leaves.
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, brand::TITLE_H * 0.5))
         .show(ctx, |ui| {
             brand::window_frame()
                 .inner_margin(Margin::same(24))
@@ -491,7 +492,7 @@ fn choose(ui: &mut Ui, choosing: &mut Choosing, folder: &str, free: Option<u64>,
         ui.add_space(4.0);
     }
     // As high as the whole tree, so the window keeps its size while filtering.
-    let room = (ui.ctx().screen_rect().height() - 32.0 - AROUND_LIST).clamp(ROW, 12.0 * ROW);
+    let room = (ui.ctx().screen_rect().height() - brand::TITLE_H - 24.0 - AROUND_LIST).clamp(ROW, 12.0 * ROW);
     list(ui, &mut choosing.tree, room);
 
     ui.add_space(12.0);
