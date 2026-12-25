@@ -14,6 +14,7 @@ mod manager;
 mod resume;
 #[cfg(test)]
 mod testsite;
+pub mod tools;
 mod video;
 
 pub use adapters::Adapter;
