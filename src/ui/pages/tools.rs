@@ -86,7 +86,7 @@ pub(super) fn card(app: &mut App, ui: &mut egui::Ui) {
     let found = card.found.lock().ok().and_then(|found| found.clone());
 
     w::card_title(ui, "Tools");
-    hint(ui, "Programs by other people that Pookye uses for videos and converting");
+    hint(ui, "Programs by other people that Pookye uses for videos, converting and torrents");
     ui.add_space(4.0);
     for (index, (tool, purpose)) in TOOLS.iter().enumerate() {
         if index > 0 {

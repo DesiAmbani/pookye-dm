@@ -554,7 +554,9 @@ pub(super) fn leftovers(choice: &TorrentChoice, folder: &Path) -> Option<PathBuf
 pub(super) fn remove_made(choice: &TorrentChoice, made: &Path) {
     if made.file_name().is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH)) {
         let started = Instant::now();
-        let _claim = Claim::new(made, || started.elapsed() > Duration::from_secs(10));
+        // Still in use: somebody added the same torrent again and wants it.
+        let give_up = || started.elapsed() > Duration::from_secs(10);
+        let Some(_claim) = Claim::new(made, give_up) else { return };
         return remove_folder(made);
     }
     let Ok(info) = read_kept(&choice.file) else { return };
@@ -668,8 +670,7 @@ fn fetch(
         format!("gid={gid}"),
     ]);
     // Named one by one also when all are wanted, or it would keep the filler too.
-    let filler = info.files.last().is_some_and(|file| file.index != info.files.len());
-    if info.folder && (filler || !job.choice.files.is_empty()) {
+    if info.folder {
         let all: Vec<usize> = info.files.iter().map(|file| file.index).collect();
         let chosen = if job.choice.files.is_empty() { &all } else { &job.choice.files };
         lines.push(format!("select-file={}", picked(chosen)));
