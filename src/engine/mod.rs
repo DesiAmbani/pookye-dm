@@ -29,7 +29,7 @@ pub use video::{
 pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
     let url = url.trim();
     if video::is_video_url(url) {
-        return video::probe(url);
+        return video::probe(url, proxy);
     }
     download::probe(url, proxy)
 }

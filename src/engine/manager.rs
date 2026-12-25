@@ -10,7 +10,7 @@ use reqwest::blocking::Client;
 
 use super::download::{client, name_from_url, sanitize_name, supervisor, total_streams};
 use super::resume::{self, SavedContext, SavedJob, SavedSegment};
-use super::video::{find_tools, is_video_url, INSTALL_HINT, supervisor as video_supervisor};
+use super::video::{self, find_tools, is_video_url, VideoJob, INSTALL_HINT};
 use super::{
     now_secs, Category, Limiter, Progress, RequestContext, ResumePlan, Segment, SegmentPlan, Status,
 };
@@ -201,8 +201,8 @@ impl Manager {
             .or_else(|| name_from_url(&url))
             .unwrap_or_else(|| "download".to_string());
         // A page has no file name yet; yt-dlp supplies the title once it runs.
-        let name = if is_video && requested.is_none() {
-            "video.mp4".to_string()
+        let name = if is_video {
+            video::file_name(requested.as_deref().unwrap_or("video"), context.video.as_ref())
         } else {
             name
         };
@@ -287,12 +287,17 @@ impl Manager {
         let folder = job.folder.clone();
         let requested = job.requested_name.clone();
         let resume = job.resume.take();
-        let format = job.context.format.clone();
         let handle = if is_video {
             // A video page has no byte map to carry on from; it fetches again.
-            thread::spawn(move || {
-                video_supervisor(url, folder, requested, progress, slot, format)
-            })
+            let video = VideoJob {
+                url,
+                folder,
+                requested,
+                proxy: self.proxy.clone(),
+                choice: job.context.video.clone(),
+                old_format: job.context.format.clone(),
+            };
+            thread::spawn(move || video::supervisor(video, progress, slot))
         } else {
             let per_network = job.per_network;
             let binds = job.binds.clone();
@@ -452,8 +457,9 @@ impl Manager {
                 .or_else(|| name_from_url(&job.url))
                 .unwrap_or_else(|| "download".to_string());
             job.is_video = is_video_url(&job.url);
-            if job.is_video && job.requested_name.is_none() {
-                job.file_name = "video.mp4".to_string();
+            if job.is_video {
+                let title = job.requested_name.as_deref().unwrap_or("video");
+                job.file_name = video::file_name(title, job.context.video.as_ref());
             }
             job.category = Category::of(&job.file_name);
         }

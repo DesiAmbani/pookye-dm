@@ -264,6 +264,23 @@ mod tests {
     }
 
     #[test]
+    fn a_video_choice_comes_back_and_older_queues_still_load() {
+        let choice = VideoChoice {
+            height: None,
+            audio: Some(crate::engine::AudioKind::Mp3),
+            part: Some((130, 585)),
+            subtitles: None,
+        };
+        let context = RequestContext { video: Some(choice.clone()), ..Default::default() };
+        let text = serde_json::to_string(&SavedContext::from(&context)).unwrap();
+        let back: SavedContext = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.to_context().video, Some(choice));
+
+        let older: SavedContext = serde_json::from_str(r#"{"format":"best"}"#).unwrap();
+        assert_eq!((older.format.as_deref(), older.video), (Some("best"), None));
+    }
+
+    #[test]
     fn a_segment_carries_no_more_than_its_own_range() {
         let over = SavedSegment {
             start: 100,
