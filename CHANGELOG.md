@@ -16,6 +16,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - **Converting files, offline** (the part that does the work, not on screen yet): video,
   sound, pictures, PDFs, ebooks and text into other common formats. The original is never
   changed and no existing file is replaced.
+- **A window for videos**: a video link, pasted or sent by the browser extension, opens a
+  window with the picture, title and qualities of the page. It has audio only, a part
+  between two times, subtitles, and a playlist to tick. Missing tools are offered for
+  installing there.
 - **More from a video page**: a video can be saved at a chosen height, as MP3 or M4A, as
   only a part of it, and with subtitles inside it or in a file beside it. Playlists are
   read too, up to 500 videos. The proxy setting now counts for video pages as well.
@@ -29,6 +33,8 @@ project uses [Semantic Versioning](https://semver.org/).
   few connections, no longer ends it.
 - A range whose site stays silent for a few seconds goes to another stream, and a
   silent connection to a site with resume support is dropped after 30 seconds, not 120.
+- A video link sent by the browser extension brings the app forward and asks what to
+  download, instead of queueing the site's default quality.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
 - Building from source needs Rust 1.88 or newer, which the libraries already required.
