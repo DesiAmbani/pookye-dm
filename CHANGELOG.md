@@ -13,12 +13,18 @@ project uses [Semantic Versioning](https://semver.org/).
   This lasts while the app is open and the site keeps the connection.
 - **One copy at a time**: opening the app again brings the running window to the front,
   also when it is minimised or closed to the tray.
+- **A window for videos**: a video link, pasted or sent by the browser extension, opens a
+  window with the picture, title and qualities of the page. It has audio only, a part
+  between two times, subtitles, and a playlist to tick. Missing tools are offered for
+  installing there.
 - **More from a video page**: a video can be saved at a chosen height, as MP3 or M4A, as
   only a part of it, and with subtitles inside it or in a file beside it. Playlists are
   read too, up to 500 videos. The proxy setting now counts for video pages as well.
 
 ### Changed
 
+- A video link sent by the browser extension brings the app forward and asks what to
+  download, instead of queueing the site's default quality.
 - The strip under a download draws each piece at its true place and length in the file.
   The Networks page counts and lists only the pieces still being fetched.
 - `yt-dlp` and `ffmpeg` are looked for one by one, so they can be in different places: the

@@ -59,7 +59,7 @@ with a queue, per-connection telemetry and a browser handoff.
   figure instead, so a VPN-only machine still reports, and a link Windows lists once
   per NDIS filter layer is counted once.
 - **Quick add** — *New download* opens a paste card where it was clicked: Enter or
-  *Start download* queues the link, and a video still asks for its quality.
+  *Start download* queues the link, and a video opens its own window first.
 - **Per-download summary** — a finished or stopped download keeps its average speed,
   peak speed, elapsed time, stream count and a chart of its own speed samples.
 - **System-wide speed limit** — one shared bandwidth budget for every stream of every
@@ -98,9 +98,9 @@ with a queue, per-connection telemetry and a browser handoff.
   right-clicked links to the app over a loopback API. The app hands back a token,
   the extension confirms it, and the cookies, referer and user-agent the browser
   held for the request are replayed so signed-in and hotlink-protected files work.
-- **Video quality choice** — a link on YouTube, Vimeo and similar sites is probed
-  with yt-dlp first, and the New download sheet lists the qualities the page offers
-  (up to six heights, best first, with an estimated size) before anything is queued.
+- **Video window** — a link on YouTube, Vimeo and similar sites opens a window with the
+  picture, title and qualities of the page, each with its size. From there: video or
+  sound only, one part of it, subtitles, and the videos of a playlist to tick.
 - **Arcade** — Tetris, Snake and Pac-Man on their own page, drawn in the app's chrome
   but with the original arcade colours inside the boards.
 - **Flat dark interface** — a frameless window with its own title bar and squared-off
@@ -306,9 +306,18 @@ written from scratch for this project, with the logo's palette as the visual ide
 ## Videos
 
 Paste a YouTube, Vimeo, Dailymotion, TikTok, X/Twitter, Reddit, Twitch, TED, Bilibili
-or archive.org page like any other link. Pookye asks `yt-dlp` for the page, downloads
-the best picture and sound it offers, and remuxes the result into a fast-start `.mp4`
-with `ffmpeg`. Each tool is looked for in the app's own folder,
+or archive.org page like any other link, or send it from the browser extension. The
+video window reads the page with `yt-dlp` and shows what there is:
+
+- **Video** in one of the page's qualities, or **Audio only** as MP3 or M4A. The arrow
+  keys move the choice, Enter starts the download.
+- **Only download a part**: two times, `mm:ss` or `h:mm:ss`, or the two handles below.
+- **Subtitles**, inside the video or as a separate file, when the page has any.
+- **Playlist**: a link to a list ticks every video, a link to one video of a list ticks
+  only that one. One quality counts for all of them; a video that doesn't have it gets
+  the next one below. A part and subtitles are for a single video.
+
+The result is a fast-start `.mp4`, finished with `ffmpeg`. Each tool is looked for in the app's own folder,
 `%LOCALAPPDATA%\PookyeDM\tools`, then in `tools` beside the executable, then on `PATH`.
 The two don't have to be in the same place.
 
@@ -341,8 +350,8 @@ above are used as they are.
   traffic from being counted a second time on the adapter carrying it.
 - The automatic proxy mode that tests free proxies against a direct connection is not
   implemented; the proxy is used whenever it is switched on and valid.
-- Video pages need `yt-dlp` and `ffmpeg` (see [Videos](#videos)). Without them the app says
-  `Downloading videos needs yt-dlp and ffmpeg. Install them with: winget install yt-dlp ffmpeg`.
+- Video pages need `yt-dlp` and `ffmpeg` (see [Videos](#videos)). Without them the video
+  window offers to install them.
   Each video downloads over one network (no parallel streams), as in the original.
   Pausing a video stops it; resuming fetches that page again from the start.
 - Close to the tray keeps only the notification-area icon: the window is moved
