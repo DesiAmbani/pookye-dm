@@ -85,18 +85,17 @@ pub(crate) fn setting<R>(
         Pos2::new(rect.left(), rect.center().y - text_height * 0.5),
         Vec2::new(text_width, text_height),
     );
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(text), |ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(title);
-        ui.label(explain);
-    });
+    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    left.spacing_mut().item_spacing.y = 4.0;
+    left.label(title);
+    left.label(explain);
     let side = egui::UiBuilder::new()
         .max_rect(Rect::from_min_max(
             Pos2::new(rect.right() - control_width, rect.top()),
             rect.max,
         ))
         .layout(egui::Layout::right_to_left(egui::Align::Center));
-    ui.allocate_new_ui(side, add).inner
+    add(&mut ui.new_child(side))
 }
 
 /// A file's name with something at the right end of the same line. The name gives way,

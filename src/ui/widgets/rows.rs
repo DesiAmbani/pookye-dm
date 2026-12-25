@@ -459,10 +459,12 @@ fn segment_strip(
             } else {
                 *done as f32 / *length as f32
             };
-            // Keyed by its first byte: a range keeps its track when others are
-            // added before it.
+            // Keyed by its first byte, so a range keeps its track when others are
+            // added before it, and by its length, so one that is split snaps to its
+            // new share instead of sliding back.
+            let id = egui::Id::new(("row-seg", job_id, *start, *length));
             let colour = colours.get(*network).copied().unwrap_or(brand::ACCENT);
-            segment(ui, egui::Id::new(("row-seg", job_id, *start)), part, width, colour);
+            segment(ui, id, part, width, colour);
         }
     });
 }
