@@ -103,7 +103,7 @@ pub(super) fn card(app: &mut App, ui: &mut egui::Ui) {
         let explain = format!("{purpose} · {state} · {} MB", tool.megabytes());
         let busy = card.installing.clone().filter(|_| card.which == index);
         let idle = card.installing.is_none();
-        w::setting(ui, tool.name(), &explain, 200.0, |ui| {
+        w::setting(ui, tool.name(), &explain, 144.0, |ui| {
             if let Some(installing) = busy {
                 if pill(ui, "Stop", Pill::Quiet) {
                     installing.stop();
