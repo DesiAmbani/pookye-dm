@@ -14,7 +14,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{RequestContext, SegmentPlan};
+use super::torrent::TorrentChoice;
+use super::{RequestContext, SegmentPlan, VideoChoice};
 
 const VERSION: u32 = 1;
 
@@ -120,6 +121,10 @@ pub struct SavedContext {
     /// The quality a video page was asked for, so a restart keeps it.
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub video: Option<VideoChoice>,
+    #[serde(default)]
+    pub torrent: Option<TorrentChoice>,
 }
 
 impl From<&RequestContext> for SavedContext {
@@ -129,6 +134,8 @@ impl From<&RequestContext> for SavedContext {
             referer: context.referer.clone(),
             user_agent: context.user_agent.clone(),
             format: context.format.clone(),
+            video: context.video.clone(),
+            torrent: context.torrent.clone(),
         }
     }
 }
@@ -140,6 +147,8 @@ impl SavedContext {
             referer: self.referer.clone(),
             user_agent: self.user_agent.clone(),
             format: self.format.clone(),
+            video: self.video.clone(),
+            torrent: self.torrent.clone(),
         }
     }
 }
@@ -195,7 +204,10 @@ pub fn save(jobs: Vec<SavedJob>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::engine::{Progress, Segment};
 
     fn job() -> SavedJob {
         SavedJob {
@@ -232,6 +244,8 @@ mod tests {
                 referer: None,
                 user_agent: None,
                 format: None,
+                video: None,
+                torrent: None,
             },
         }
     }
@@ -256,6 +270,67 @@ mod tests {
         assert_eq!(saved.segments.len(), 2);
         assert_eq!(saved.segments[1].done, 4_500);
         assert_eq!(saved.context.cookies.as_deref(), Some("a=b"));
+    }
+
+    #[test]
+    fn a_queue_file_from_an_earlier_version_still_loads() {
+        let text = r#"{
+          "version": 1,
+          "jobs": [
+            {
+              "id": 3,
+              "url": "https://example.test/big.iso",
+              "file_name": "big.iso",
+              "folder": "D:\\Downloads",
+              "per_network": 1,
+              "binds": ["192.168.1.74", "10.0.0.5"],
+              "networks": ["Ethernet", "Wi-Fi"],
+              "requested_name": null,
+              "is_video": false,
+              "paused": false,
+              "total": 9000,
+              "ranges": true,
+              "segments": [
+                { "start": 0, "end": 4499, "done": 1000, "network": 0, "unbounded": false },
+                { "start": 4500, "end": 8999, "done": 4500, "network": 1, "unbounded": false }
+              ],
+              "context": { "cookies": null, "referer": null, "user_agent": null, "format": null }
+            }
+          ]
+        }"#;
+        let file: QueueFile = serde_json::from_str(text).expect("a queue");
+        let progress = Progress::new();
+        *progress.segments.lock().expect("the ranges") = file.jobs[0]
+            .segments
+            .iter()
+            .map(|saved| Arc::new(Segment::from_plan(&saved.plan(2))))
+            .collect();
+        let plan = |start, end, done, network| SegmentPlan {
+            start,
+            end,
+            done,
+            network,
+            unbounded: false,
+        };
+        // Through the running job and back, so the next save writes the same ranges.
+        assert_eq!(progress.plans(), [plan(0, 4499, 1000, 0), plan(4500, 8999, 4500, 1)]);
+    }
+
+    #[test]
+    fn a_video_choice_comes_back_and_older_queues_still_load() {
+        let choice = VideoChoice {
+            height: None,
+            audio: Some(crate::engine::AudioKind::Mp3),
+            part: Some((130, 585)),
+            subtitles: None,
+        };
+        let context = RequestContext { video: Some(choice.clone()), ..Default::default() };
+        let text = serde_json::to_string(&SavedContext::from(&context)).unwrap();
+        let back: SavedContext = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.to_context().video, Some(choice));
+
+        let older: SavedContext = serde_json::from_str(r#"{"format":"best"}"#).unwrap();
+        assert_eq!((older.format.as_deref(), older.video), (Some("best"), None));
     }
 
     #[test]

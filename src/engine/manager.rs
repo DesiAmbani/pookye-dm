@@ -8,12 +8,46 @@ use std::time::Instant;
 
 use reqwest::blocking::Client;
 
-use super::download::{client, name_from_url, sanitize_name, supervisor, total_streams};
+use super::download::{
+    client, is_partial_file, name_from_url, sanitize_name, supervisor, total_streams,
+};
+use super::tools::{path as find_tool, Tool};
+use super::torrent::{self, TorrentJob};
 use super::resume::{self, SavedContext, SavedJob, SavedSegment};
-use super::video::{find_tools, is_video_url, INSTALL_HINT, supervisor as video_supervisor};
+use super::video::{self, find_tools, is_video_url, VideoJob, INSTALL_HINT};
 use super::{
     now_secs, Category, Limiter, Progress, RequestContext, ResumePlan, Segment, SegmentPlan, Status,
 };
+
+/// The mark of the web, as browsers write it: Windows then asks before it runs a
+/// downloaded program.
+const WEB_MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Marks the file a run has just finished as downloaded. Only NTFS keeps the mark,
+/// so failing to write it is not an error.
+fn mark_as_downloaded(folder: &Path, name: &Mutex<Option<String>>, progress: &Progress) {
+    let failed = progress.outcome.lock().map_or(true, |outcome| matches!(*outcome, Some(Err(_))));
+    if !cfg!(windows) || failed || progress.cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(name) = name.lock().ok().and_then(|name| name.clone()) else {
+        return;
+    };
+    // Writing the stream of a file that is gone would leave an empty file behind.
+    mark(&folder.join(name));
+}
+
+/// Marks a file, or every file in a torrent's folder.
+fn mark(path: &Path) {
+    if path.is_file() {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, WEB_MARK);
+    }
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        mark(&entry.path());
+    }
+}
 
 pub struct Job {
     pub id: u64,
@@ -178,15 +212,28 @@ impl Manager {
             vec![String::from("Default route"); binds.len()]
         };
         let url = url.trim().to_string();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if let Some(torrent) = &context.torrent {
+            if find_tool(Tool::Aria2).is_none() {
+                return Err(torrent::NEEDS_ARIA2.to_string());
+            }
+            // Two at once would work in the same folder.
+            let same = |job: &Job| {
+                job.context.torrent.as_ref().is_some_and(|other| other.file == torrent.file)
+                    && job.folder == folder
+                    && job.status != Status::Completed
+            };
+            if self.jobs.iter().any(same) {
+                return Err("This torrent is already in the list".to_string());
+            }
+        } else if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("That isn't a web link. Links start with http:// or https://.".to_string());
         }
         // Video pages need both tools; say the install command instead of failing later.
-        let is_video = is_video_url(&url);
+        let is_video = context.torrent.is_none() && is_video_url(&url);
         if is_video && find_tools().is_none() {
             return Err(INSTALL_HINT.to_string());
         }
-        if self.client.is_none() && !is_video {
+        if self.client.is_none() && !is_video && context.torrent.is_none() {
             return Err("The HTTP client isn't available.".to_string());
         }
 
@@ -201,8 +248,8 @@ impl Manager {
             .or_else(|| name_from_url(&url))
             .unwrap_or_else(|| "download".to_string());
         // A page has no file name yet; yt-dlp supplies the title once it runs.
-        let name = if is_video && requested.is_none() {
-            "video.mp4".to_string()
+        let name = if is_video {
+            video::file_name(requested.as_deref().unwrap_or("video"), context.video.as_ref())
         } else {
             name
         };
@@ -258,8 +305,9 @@ impl Manager {
             job.error = Some(INSTALL_HINT.to_string());
             return;
         }
+        let is_torrent = self.jobs[index].is_torrent();
         let client = if is_video { None } else { self.client.clone() };
-        if !is_video && client.is_none() {
+        if !is_video && !is_torrent && client.is_none() {
             let job = &mut self.jobs[index];
             job.status = Status::Failed;
             job.error = Some("The HTTP client isn't available.".to_string());
@@ -287,12 +335,28 @@ impl Manager {
         let folder = job.folder.clone();
         let requested = job.requested_name.clone();
         let resume = job.resume.take();
-        let format = job.context.format.clone();
-        let handle = if is_video {
+        let marked = (folder.clone(), slot.clone(), progress.clone());
+        let run: Box<dyn FnOnce() + Send> = if let Some(choice) = job.context.torrent.clone() {
+            let torrent = TorrentJob {
+                choice,
+                folder,
+                binds: job.binds.iter().copied().flatten().collect(),
+                proxy: self.proxy.is_some(),
+            };
+            let limiter = self.limiter.clone();
+            Box::new(move || torrent::supervisor(torrent, progress, slot, limiter))
+        } else if is_video {
             // A video page has no byte map to carry on from; it fetches again.
-            thread::spawn(move || {
-                video_supervisor(url, folder, requested, progress, slot, format)
-            })
+            let video = VideoJob {
+                url,
+                folder,
+                requested,
+                proxy: self.proxy.clone(),
+                limit: self.limiter.rate(),
+                choice: job.context.video.clone(),
+                old_format: job.context.format.clone(),
+            };
+            Box::new(move || video::supervisor(video, progress, slot))
         } else {
             let per_network = job.per_network;
             let binds = job.binds.clone();
@@ -300,7 +364,7 @@ impl Manager {
             let context = job.context.clone();
             let limiter = self.limiter.clone();
             let client = client.expect("client checked above");
-            thread::spawn(move || {
+            Box::new(move || {
                 supervisor(
                     client,
                     url,
@@ -317,7 +381,11 @@ impl Manager {
                 )
             })
         };
-        job.worker = Some(handle);
+        job.worker = Some(thread::spawn(move || {
+            run();
+            let (folder, name, progress) = marked;
+            mark_as_downloaded(&folder, &name, &progress);
+        }));
     }
 
     /// Starts queued downloads while there is room under the concurrency limit.
@@ -452,8 +520,9 @@ impl Manager {
                 .or_else(|| name_from_url(&job.url))
                 .unwrap_or_else(|| "download".to_string());
             job.is_video = is_video_url(&job.url);
-            if job.is_video && job.requested_name.is_none() {
-                job.file_name = "video.mp4".to_string();
+            if job.is_video {
+                let title = job.requested_name.as_deref().unwrap_or("video");
+                job.file_name = video::file_name(title, job.context.video.as_ref());
             }
             job.category = Category::of(&job.file_name);
         }
@@ -526,12 +595,16 @@ impl Manager {
                 job.history_at = Instant::now();
             }
 
-            if job.progress.finished.load(Ordering::Relaxed)
+            // The worker marks the file after its last byte, so its end is waited for:
+            // nothing offers to open a file that has no mark yet.
+            if job.progress.finished.load(Ordering::Acquire)
+                && job.worker.as_ref().map_or(true, |worker| worker.is_finished())
                 && matches!(job.status, Status::Downloading | Status::Paused)
             {
                 job.status = match job.progress.outcome.lock().ok().and_then(|o| o.clone()) {
                     None => {
-                        if total == 0 || bytes >= total {
+                        // Read again: the last bytes may have landed since `bytes` was.
+                        if total == 0 || job.progress.bytes() >= total {
                             Status::Completed
                         } else {
                             Status::Failed
@@ -651,6 +724,7 @@ impl Manager {
     }
 
     pub fn clear_finished(&mut self) {
+        self.jobs.iter().filter(|job| job.status.is_finished()).for_each(Job::clear_away);
         self.jobs.retain(|job| !job.status.is_finished());
     }
 
@@ -661,24 +735,36 @@ impl Manager {
             }
         }
         if let Some(position) = self.jobs.iter().position(|j| j.id == id) {
-            self.jobs.remove(position);
+            self.jobs.remove(position).clear_away();
         }
     }
 
-    /// Removes a finished job and deletes the partial file it wrote.
+    /// Removes a finished job and deletes the file it wrote. Only that one: a job that
+    /// never got as far as making a file may show the name of somebody else's.
     pub fn remove_with_file(&mut self, id: u64) {
         let path = self
             .jobs
             .iter()
             .find(|job| job.id == id)
             .filter(|job| !job.status.is_active())
-            .map(|job| job.path());
-        if let Some(path) = path {
-            if path.exists() {
+            .and_then(|job| job.own_file())
+            // Once the file was gone, a newer download may have taken its name.
+            .filter(|path| {
+                !self.jobs.iter().any(|job| job.id != id && job.own_file().as_ref() == Some(path))
+            });
+        let choice =
+            self.jobs.iter().find(|job| job.id == id).and_then(|job| job.context.torrent.clone());
+        match (path, choice) {
+            (None, _) => {}
+            (Some(path), None) => {
                 let _ = std::fs::remove_file(path);
             }
-            self.remove(id);
+            // A thread, as there can be many files.
+            (Some(path), Some(choice)) => {
+                thread::spawn(move || torrent::remove_made(&choice, &path));
+            }
         }
+        self.remove(id);
     }
 
     /// Compact JSON view of the queue, served by the local API.
@@ -717,6 +803,20 @@ impl Manager {
         .to_string()
     }
 
+    /// Stops the programs that fetch videos and torrents, for when the app closes: they would go on
+    /// without it. True while one still runs.
+    pub fn stop_programs(&self) -> bool {
+        let running = |job: &&Job| {
+            (job.is_video || job.is_torrent()) && job.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+        };
+        let mut any = false;
+        for job in self.jobs.iter().filter(running) {
+            job.progress.cancel.store(true, Ordering::Relaxed);
+            any = true;
+        }
+        any
+    }
+
     /// Whether anything would be lost by closing now.
     pub fn has_unfinished(&self) -> bool {
         self.jobs.iter().any(|job| job.status.is_active())
@@ -738,8 +838,7 @@ impl Manager {
     /// Rebuilds the queue the last run left behind. Job ids are kept, so a row
     /// the interface remembers still points at the same download. Downloads that
     /// were running come back queued and start on the first frame; ones the user
-    /// had paused stay paused, and videos — which have no byte map to resume
-    /// from — wait for the user rather than starting over unasked.
+    /// had paused stay paused. A video has no byte map, so it starts over.
     pub fn restore_queue(&mut self) {
         let saved = resume::load();
         let mut highest = 0u64;
@@ -752,6 +851,9 @@ impl Manager {
         if highest >= self.next_id {
             self.next_id = highest + 1;
         }
+        let torrents: Vec<_> =
+            self.jobs.iter().filter_map(|job| job.context.torrent.as_ref()).collect();
+        torrent::forget_all_but(&torrents);
     }
 }
 
@@ -779,6 +881,9 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
     let file_name = saved.file_name;
     let segments: Vec<SegmentPlan> = saved.segments.iter().map(|s| s.plan(lanes)).collect();
     let carried: u64 = segments.iter().map(|segment| segment.done).sum();
+    // A job has ranges only once it has made its file.
+    let owned = !segments.is_empty() && is_partial_file(&folder.join(&file_name), saved.total);
+    let name_slot = Arc::new(Mutex::new(owned.then(|| file_name.clone())));
 
     let resume = (!saved.is_video && saved.total > 0 && saved.ranges && !segments.is_empty()).then(
         || ResumePlan {
@@ -795,19 +900,11 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
     if let Ok(mut slot) = progress.segments.lock() {
         *slot = segments
             .iter()
-            .map(|plan| {
-                Arc::new(Segment {
-                    start: plan.start,
-                    end: plan.end,
-                    done: std::sync::atomic::AtomicU64::new(plan.done),
-                    unbounded: plan.unbounded,
-                    network: plan.network,
-                })
-            })
+            .map(|plan| Arc::new(Segment::from_plan(plan)))
             .collect();
     }
 
-    let paused = saved.paused || saved.is_video;
+    let paused = saved.paused;
     Some(Job {
         id: saved.id,
         url: saved.url,
@@ -838,7 +935,7 @@ fn restore_job(saved: SavedJob) -> Option<Job> {
         run_secs: None,
         history: Vec::new(),
         requested_name: saved.requested_name,
-        name_slot: Arc::new(Mutex::new(None)),
+        name_slot,
         context: saved.context.to_context(),
         is_video: saved.is_video,
         started: false,
@@ -868,7 +965,7 @@ impl Job {
             networks: self.networks.clone(),
             requested_name: self.requested_name.clone(),
             is_video: self.is_video,
-            paused: self.status == Status::Paused || self.is_video,
+            paused: self.status == Status::Paused,
             total: self.progress.total(),
             ranges: self.progress.ranges.load(Ordering::Relaxed),
             segments: self
@@ -940,7 +1037,7 @@ impl Job {
         let mut bytes = vec![0u64; lanes];
         if let Ok(segments) = self.progress.segments.lock() {
             for segment in segments.iter() {
-                let lane = segment.network.min(lanes - 1);
+                let lane = segment.network.load(Ordering::Relaxed).min(lanes - 1);
                 bytes[lane] += segment.done.load(Ordering::Relaxed);
             }
         }
@@ -988,6 +1085,30 @@ impl Job {
             .unwrap_or_else(|| self.file_name.clone())
     }
 
+    /// The file this job made. The slot is filled once there is one, except for a
+    /// video: that has its title early, and its file only when it completes.
+    fn own_file(&self) -> Option<PathBuf> {
+        if self.is_video && self.status != Status::Completed {
+            return None;
+        }
+        if let Some(torrent) = self.context.torrent.as_ref().filter(|_| self.status != Status::Completed) {
+            return torrent::leftovers(torrent, &self.folder);
+        }
+        let name = self.name_slot.lock().ok()?.clone()?;
+        Some(self.folder.join(name))
+    }
+
+    /// Removes the hidden work folder of a torrent that will not be finished: without a
+    /// row nothing points to it any more.
+    fn clear_away(&self) {
+        if self.status == Status::Completed {
+            return;
+        }
+        if let (Some(torrent), Some(path)) = (self.context.torrent.clone(), self.own_file()) {
+            thread::spawn(move || torrent::remove_made(&torrent, &path));
+        }
+    }
+
     pub fn path(&self) -> PathBuf {
         self.folder.join(self.display_name())
     }
@@ -1011,5 +1132,164 @@ impl Job {
             return None;
         }
         Some((total - bytes) as f64 / self.speed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::engine::testsite::{sample, site, Reply};
+
+    fn until(manager: &mut Manager, id: u64, ready: impl Fn(&Job) -> bool) {
+        for _ in 0..500 {
+            manager.tick();
+            if manager.jobs.iter().any(|job| job.id == id && ready(job)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("job {id} never got there");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("pookye-test-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn deleting_a_download_stopped_early_spares_the_next_one() {
+        let folder = folder("spares-next");
+        let site = site(sample(300_000), |_| f64::INFINITY, |ask| {
+            if ask.hit == 0 {
+                thread::sleep(Duration::from_millis(300));
+            }
+            Reply::Part
+        });
+        let mut manager = Manager::new(3, 0);
+        let add = |manager: &mut Manager| {
+            manager.add(site.url.clone(), None, &folder, 1, RequestContext::default()).unwrap()
+        };
+        let stopped = add(&mut manager);
+        thread::sleep(Duration::from_millis(100));
+        manager.cancel(stopped);
+        until(&mut manager, stopped, |job| job.progress.finished.load(Ordering::Relaxed));
+        let next = add(&mut manager);
+        until(&mut manager, next, |job| job.status == Status::Completed);
+        manager.remove_with_file(stopped);
+        assert!(folder.join("file.bin").exists());
+        assert_eq!(manager.jobs.len(), 1);
+        // The one that made the file still takes it along.
+        manager.remove_with_file(next);
+        assert!(!folder.join("file.bin").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn deleting_a_failed_link_spares_a_file_that_was_there() {
+        let folder = folder("spares-own");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("file.bin"), "mine").unwrap();
+        let site = site(Vec::new(), |_| f64::INFINITY, |_| Reply::Refuse(404));
+        let mut manager = Manager::new(3, 0);
+        let id =
+            manager.add(site.url.clone(), None, &folder, 1, RequestContext::default()).unwrap();
+        until(&mut manager, id, |job| job.status == Status::Failed);
+        manager.remove_with_file(id);
+        assert!(folder.join("file.bin").exists());
+        assert!(manager.jobs.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn deleting_a_restored_download_takes_only_its_own_partial_file() {
+        let folder = folder("restored-row");
+        std::fs::create_dir_all(&folder).unwrap();
+        let restored = |segments: &str| {
+            let folder = serde_json::to_string(&folder).unwrap();
+            let text = format!(
+                r#"{{"url":"http://h/part.bin","file_name":"part.bin","folder":{folder},
+                    "paused":true,"total":1000,"ranges":true,"segments":[{segments}]}}"#
+            );
+            restore_job(serde_json::from_str(&text).unwrap()).unwrap()
+        };
+        let mut manager = Manager::new(1, 0);
+        let mut deletes = |segments: &str, length: usize| {
+            std::fs::write(folder.join("part.bin"), vec![0; length]).unwrap();
+            manager.jobs = vec![restored(segments)];
+            manager.cancel(0);
+            manager.remove_with_file(0);
+            !folder.join("part.bin").exists()
+        };
+        let half = r#"{"start":0,"end":999,"done":500}"#;
+        assert!(deletes(half, 1000));
+        // Never started, so the file is not its own; then one of another length.
+        assert!(!deletes("", 1000));
+        assert!(!deletes(half, 4));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_a_video_that_was_paused_comes_back_paused() {
+        for (paused, status) in [(true, Status::Paused), (false, Status::Queued)] {
+            let text = format!(
+                r#"{{"url":"https://youtu.be/abc","file_name":"video.mp4","folder":"/tmp","is_video":true,"paused":{paused}}}"#
+            );
+            let job = restore_job(serde_json::from_str(&text).unwrap()).unwrap();
+            assert_eq!(job.status, status);
+            assert_eq!(job.saved().paused, paused);
+        }
+    }
+
+    #[test]
+    fn a_failed_video_leaves_the_file_of_that_name_alone() {
+        let folder = folder("video-row");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Title.mp4"), "mine").unwrap();
+        let mut manager = Manager::new(1, 0);
+        manager.set_allowed(false);
+        let url = "http://127.0.0.1:9/video".to_string();
+        let id = manager.add(url, None, &folder, 1, RequestContext::default()).unwrap();
+        // The title is known before any file is made.
+        *manager.jobs[0].name_slot.lock().unwrap() = Some("Title.mp4".to_string());
+        manager.jobs[0].is_video = true;
+        manager.jobs[0].status = Status::Failed;
+        manager.remove_with_file(id);
+        assert!(folder.join("Title.mp4").exists());
+        assert!(manager.jobs.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_mark_names_the_internet_zone() {
+        assert_eq!(WEB_MARK, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
+    #[test]
+    fn a_job_is_complete_only_once_its_worker_has_ended() {
+        let mut manager = Manager::new(1, 0);
+        manager.set_allowed(false);
+        let url = "http://127.0.0.1:9/file.exe".to_string();
+        let folder = std::env::temp_dir();
+        manager.add(url, None, &folder, 1, RequestContext::default()).unwrap();
+        let job = &mut manager.jobs[0];
+        job.status = Status::Downloading;
+        job.progress.finished.store(true, Ordering::Relaxed);
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        job.worker = Some(thread::spawn(move || {
+            let _ = ended.recv_timeout(Duration::from_secs(2));
+        }));
+        assert!(manager.tick().is_empty());
+        assert_eq!(manager.jobs[0].status, Status::Downloading);
+
+        end.send(()).unwrap();
+        for _ in 0..200 {
+            if !manager.tick().is_empty() {
+                assert_eq!(manager.jobs[0].status, Status::Completed);
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the job never completed");
     }
 }

@@ -15,32 +15,42 @@ with a queue, per-connection telemetry and a browser handoff.
 
 ---
 
-> **Alpha:** `0.1.0-alpha.2` is a source release. Build it with the tools below;
-> there are no prebuilt binaries yet. APIs, storage format and UI may still change.
+> **Alpha:** APIs, storage format and UI may still change.
 
 ## Features
 
 **Download engine**
 
 - **Multi-segment transfers** — up to 32 parallel range requests per file, each
-  written straight to its own offset in the destination file.
+  written straight to its own offset in the destination file. A stream that runs out
+  of work takes over part of the slowest remaining range, so both end together.
 - **Per-network streams** — pick the adapters a download may use. Every selected
-  network carries its own share of the ranges, with its sockets bound to that
-  adapter's address, and 4/8/16/32 streams each (Auto starts at eight). The
-  sidebar and Networks page show what each network carried and its live speed.
+  network starts with its own share of the ranges, with its sockets bound to that
+  adapter's address, and 4/8/16/32 streams each (Auto starts at eight). A faster
+  network then takes over what a slower one hasn't fetched yet, so adding a slow
+  network doesn't hold up a fast one. The sidebar and Networks page show what each
+  network carried and its live speed.
 - **Leave a network out** — clicking a network in the sidebar takes it out of
   future downloads, or puts it back; it says why that adapter's share would fail
   (a virtual switch, a tunnel, a loopback address), and the choice is remembered
   in `networks_off` in the settings file.
 - **Pause and resume** — every stream keeps its own position, so resuming continues
-  from the last byte rather than starting the file again.
+  from the last byte rather than starting the file again. When a site can't continue
+  from the middle, pausing keeps its connection open and reads only a trickle, about
+  128 KB a second, so resuming carries on from the same byte. That lasts while the app
+  is open and the site keeps the connection; otherwise the download starts over.
 - **Carry on after a restart** — queued, running and paused downloads are written to
   `queue.json` beside the settings together with their byte map: the ranges each was
   split into and how much of each had landed. On the next launch every one is
   re-probed with a range request and picks up from the last confirmed byte, so a
   crash, a kill or a reboot costs seconds rather than the whole file.
-- **Automatic retry** — failed or stalled streams back off and retry, and a server
-  without `Range` support falls back to a single stream instead of failing.
+- **Automatic retry** — a stream that fails puts its range back for the others, waits
+  and tries again, and a range whose site stays silent for a few seconds goes to
+  another stream. The download fails only when every stream has given up. A server
+  without `Range` support falls back to a single stream instead of failing. If that
+  stream breaks, the file starts over from zero, and if it keeps breaking the
+  download fails with a reason. Bytes that don't belong where they were asked for are
+  never written.
 - **Link probing** — before a download starts, Pookye DM asks the server for the
   size, the suggested file name, media type and range support.
 - **Live telemetry** — per-download speed, percentage, bytes and a smoothed ETA, a
@@ -53,7 +63,7 @@ with a queue, per-connection telemetry and a browser handoff.
   figure instead, so a VPN-only machine still reports, and a link Windows lists once
   per NDIS filter layer is counted once.
 - **Quick add** — *New download* opens a paste card where it was clicked: Enter or
-  *Start download* queues the link, and a video still asks for its quality.
+  *Start download* queues the link, and a video opens its own window first.
 - **Per-download summary** — a finished or stopped download keeps its average speed,
   peak speed, elapsed time, stream count and a chart of its own speed samples.
 - **System-wide speed limit** — one shared bandwidth budget for every stream of every
@@ -92,9 +102,17 @@ with a queue, per-connection telemetry and a browser handoff.
   right-clicked links to the app over a loopback API. The app hands back a token,
   the extension confirms it, and the cookies, referer and user-agent the browser
   held for the request are replayed so signed-in and hotlink-protected files work.
-- **Video quality choice** — a link on YouTube, Vimeo and similar sites is probed
-  with yt-dlp first, and the New download sheet lists the qualities the page offers
-  (up to six heights, best first, with an estimated size) before anything is queued.
+- **Torrents** — magnet links and `.torrent` files, with the files to take chosen first.
+  They share the queue, limits, pause and restart with everything else, over the networks
+  you picked. Sharing with others stops when the download is finished.
+- **Converting files, offline** — *Convert* on a finished download, or the Convert page for
+  any file: video, sound and pictures into other formats, PDF into pictures, text or an
+  EPUB, and ebooks and text into PDF. The original is never changed.
+- **Updates** — the app asks GitHub once a day and says when there is a newer version;
+  the About page downloads it, checks its fingerprint and installs it when told to.
+- **Video window** — a link on YouTube, Vimeo and similar sites opens a window with the
+  picture, title and qualities of the page, each with its size. From there: video or
+  sound only, one part of it, subtitles, and the videos of a playlist to tick.
 - **Arcade** — Tetris, Snake and Pac-Man on their own page, drawn in the app's chrome
   but with the original arcade colours inside the boards.
 - **Flat dark interface** — a frameless window with its own title bar and squared-off
@@ -110,16 +128,39 @@ with a queue, per-connection telemetry and a browser handoff.
 | Page | What it holds |
 | --- | --- |
 | **Downloads** | Paste bar, search and category filters, download rows with per-stream bars, batch actions |
+| **Convert** | A place to drop any file, and this session's conversions |
 | **Speed** | System-wide limit, presets, the PC's network chart and each download's share |
-| **Networks** | Contribution per network, then per connection: range, bytes and completion |
+| **Networks** | What each network fetched, in its own colour, then the pieces still being fetched |
 | **Schedule** | Concurrency limit and the waiting queue, with *Start now* |
-| **Settings** | Folder, segments per network, concurrency, clipboard watch, history |
+| **Settings** | Folder, streams per network, concurrency, slow mode, proxy, clipboard watch, history, tools |
 | **Arcade** | Tetris, Snake and Pac-Man, played with the arrow keys or WASD |
-| **About** | Version, licence, source and lineage |
+| **About** | Version, updates, the browser extension's folder, licence and lineage |
+
+## Install
+
+Get `PookyeDM-setup-<version>.exe` from the
+[releases](https://github.com/DesiAmbani/pookye-dm/releases) and open it. It installs
+for you alone, into `%LOCALAPPDATA%\Programs\Pookye DM`, and needs no administrator
+rights. The browser extension is in the `extension` folder there.
+
+**"Windows protected your PC"** can appear because the installer is not signed. Choose
+**More info**, then **Run anyway**. To be sure of the file first, compare the answer of
+`certutil -hashfile <file> SHA256` with `SHA256SUMS` in the same release.
+
+- **Portable copy:** unpack `PookyeDM-portable-<version>.zip` anywhere and open
+  `pookye-dm.exe`. It keeps its settings in the same place as an installed copy.
+- **Installing over an older version** keeps settings, history and unfinished downloads.
+  A running copy has to be closed first; the installer asks.
+- **Uninstall** from Windows *Settings → Apps*. That removes the program and the tools it
+  downloaded, and asks before it removes settings and history. Your downloads stay.
+
+Releases with these files start after `0.1.0-alpha.2`. Until then, every
+[build](https://github.com/DesiAmbani/pookye-dm/actions/workflows/build.yml) offers them
+to anyone signed in to GitHub.
 
 ## Build from source
 
-Requirements: Rust 1.75 or newer (`rustup`) and a C toolchain for the
+Requirements: Rust 1.88 or newer (`rustup`) and a C toolchain for the
 `windows-gnu` or `windows-msvc` target.
 
 ```bash
@@ -129,12 +170,14 @@ cargo build --release
 ./target/release/pookye-dm
 ```
 
+It also builds on Linux, for running the tests with `cargo test`; Windows is the
+supported system.
+
 ### Opening it on Windows
 
 Double-click **`Run Pookye DM.cmd`** in the project folder. The first run builds
-the release binary (a minute or two) and downloads `yt-dlp` and `ffmpeg` into
-`target\release\tools`; after that the launcher opens
-`targetelease\pookye-dm.exe` straight away. No terminal needed.
+the release binary (a minute or two); after that the launcher opens
+`target\release\pookye-dm.exe` straight away. No terminal needed.
 
 The binary is self-contained: the logo is embedded as `assets/mark.png`, the Inter
 faces as `assets/fonts/*.ttf`, and the window needs no decorations or external theme.
@@ -149,6 +192,9 @@ faces as `assets/fonts/*.ttf`, and the window needs no decorations or external t
    network and each connection carries.
 4. Pause, resume, retry or reveal the file from the row.
 
+One copy runs at a time: opening Pookye DM again brings the running window to the
+front, also when it is closed to the tray.
+
 **Shortcuts:** `Ctrl+N` opens the New download dialog, `Esc` clears the selection
 or closes the dialog, `Enter` in the paste bar starts the download.
 
@@ -159,7 +205,7 @@ Stored in `%APPDATA%\PookyeDM\settings.json`.
 | Option | Default | Description |
 | --- | --- | --- |
 | Download folder | your Downloads folder | Where files are written |
-| Segments per network | 8 | Parallel connections on each selected network (1 = safe, no splitting) |
+| Streams per network | 8 | Parallel connections on each selected network (1 = safe, no splitting) |
 | Networks left out | none | Adapters the sidebar switched off for new downloads; while empty, the default route carries them |
 | Downloads at once | 3 | Concurrent downloads (1–10) |
 | Speed limit | 0 (unlimited) | System-wide cap in KB/s |
@@ -176,18 +222,24 @@ Stored in `%APPDATA%\PookyeDM\settings.json`.
 3. Start Pookye DM. Browser downloads are handed over, and right-clicking a link
    offers *Download with Pookye DM*.
 
+The popup has one switch, *Send downloads to Pookye*. Off means the browser keeps its
+downloads; the right-click entry still works.
+
 The extension talks to the app on `127.0.0.1:19330`, falling back to `19331`/`19332`
 if that port is taken.
 
 ## Local API
 
-Loopback only, JSON, CORS open for extension clients:
+Loopback only, JSON, for browser extensions and programs on this PC. A request that
+comes from a web page, or that names a host other than `127.0.0.1` or `localhost`, is
+refused with `403`:
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | `GET` | `/ping` | — | `{ "app": "pookye", "api": 1, "version": "0.1.0-alpha.2", "name": "Pookye Download Manager" }` |
 | `POST` | `/add` | `{ "url": "...", "fileName": "optional.bin" }` | `{ "ok": true, "queued": true }` |
 | `GET` | `/jobs` | — | `{ "app": "pookye", "api": 1, "averageSpeedBps": 0, "active": 0, "queued": 0, "jobs": [ ... ] }` |
+| `POST` | `/show` | — | `{ "ok": true }`, and the window comes to the front |
 
 Each job carries `id`, `url`, `fileName`, `category`, `status`, `totalBytes`,
 `bytesDownloaded`, `speedBps`, `perNetwork`, `networks`, `connections`, `folder`
@@ -220,7 +272,8 @@ Sampled from the logo and weighted 60 / 30 / 10 across the UI:
 | Hairline | `#2D2A24` |
 | Primary text | `#F6F2E8` |
 | Secondary text | `#C4B9A4` |
-| Labels, hints | `#8C8270` |
+| Labels, hints | `#958B78` |
+| Networks, in the order of the adapters | `#D9B473` `#8AA8C4` `#72B3A0` `#B58BA6` `#A3B06A` `#BC8560` |
 
 ## Project layout
 
@@ -260,19 +313,24 @@ src/ui/shell/resize.rs      resize edges for the frameless window
 src/engine/adapters.rs      the machine's adapters, for per-network binding
 src/engine/mod.rs           shared types, formatting, rate limiter
 src/engine/download.rs      probe, range workers, supervisor
+src/engine/share.rs         which range a stream takes next, and how ranges are split
 src/engine/resume.rs        the unfinished queue on disk: byte maps and offsets
 src/notify.rs               the card shown above the tray when a job ends
 src/taskbar.rs              the batch's progress on the taskbar button
 src/winmsg.rs               the one Win32 message-pump declaration both share
 src/engine/manager.rs       jobs, queue and the manager
-src/api.rs                  loopback JSON API (ping / add / confirm / jobs)
+src/api.rs                  loopback JSON API (ping / add / confirm / jobs / show)
+src/single.rs               one copy at a time: a second one brings the first forward
 src/store.rs                settings and history persistence
 src/actions.rs              row and batch actions applied after drawing
+build.rs                    icon, name and version in the Windows program file
 
 assets/logo.svg             vector brand mark, traced from the original artwork
 assets/mark.png             embedded mark, used by the app and the README
-assets/fonts/               Inter 400/500/600, embedded into the binary
+assets/fonts/               Inter 400/500/600 with its fixed-width figures as the default, embedded into the binary
 extension/                  Manifest V3 browser handoff extension
+installer/pookye.iss        the installer (Inno Setup)
+.github/workflows/build.yml tests, installer and portable copy on real Windows
 Run Pookye DM.cmd           double-click launcher for Windows
 ```
 
@@ -288,57 +346,85 @@ limit, browser interception and per-connection telemetry — follows
 is an independent Rust implementation: the engine, UI, local API and extension were
 written from scratch for this project, with the logo's palette as the visual identity.
 
+## Acknowledgements
+
+The interface was polished with [unslop](https://heydamir.design/unslop) by Damir
+Sokolovsky ([@heydamir](https://x.com/heydamir)), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Videos
 
 Paste a YouTube, Vimeo, Dailymotion, TikTok, X/Twitter, Reddit, Twitch, TED, Bilibili
-or archive.org page like any other link. Pookye asks `yt-dlp` for the page, downloads
-the best picture and sound it offers, and remuxes the result into a fast-start `.mp4`
-with `ffmpeg`. Both tools are found in `tools` beside the executable first, then on
-`PATH`.
+or archive.org page like any other link, or send it from the browser extension. The
+video window reads the page with `yt-dlp` and shows what there is:
 
-The launcher keeps them there for you: the first run of **`Run Pookye DM.cmd`** calls
-`scripts/fetch-tools.ps1`, which downloads `yt-dlp.exe` and `ffmpeg.exe` into
-`target\release\tools` if either is missing. Building with `cargo build` alone does
-not fetch them, so run the script once by hand in that case:
+- **Video** in one of the page's qualities, or **Audio only** as MP3 or M4A. The arrow
+  keys move the choice, Enter starts the download.
+- **Only download a part**: two times, `mm:ss` or `h:mm:ss`, or the two handles below.
+- **Subtitles**, inside the video or as a separate file, when the page has any.
+- **Playlist**: a link to a list ticks every video, a link to one video of a list ticks
+  only that one. One quality counts for all of them; a video that doesn't have it gets
+  the next one below. A part and subtitles are for a single video.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fetch-tools.ps1
-```
+The result is a fast-start `.mp4`, finished with `ffmpeg`. Each tool is looked for in the app's own folder,
+`%LOCALAPPDATA%\PookyeDM\tools`, then in `tools` beside the executable, then on `PATH`.
+The two don't have to be in the same place.
 
-The binaries are third-party builds (yt-dlp from its GitHub releases, ffmpeg from
-gyan.dev's essentials build) and are ignored by git, so the repository stays small.
+The app installs them itself into its own folder: `yt-dlp` from its GitHub releases and
+`ffmpeg` from yt-dlp's builds. Each download is checked against its published SHA-256
+fingerprint and started once before it is used. Copies you already have in the places
+above are used as they are.
+
+## Torrents
+
+[aria2](https://aria2.github.io) does the work, as a separate program with one process per
+torrent. The app installs it on first use, checked against a fixed SHA-256 fingerprint.
+
+- While a torrent runs, pieces are shared with others, at most 1 MB a second, or a quarter
+  of the speed limit when one is set.
+- Everything arrives in a hidden work folder, `.pookye-torrent-…`, in the download folder,
+  and gets its name when it is complete. No existing file is replaced.
+- A torrent whose file names Windows doesn't allow, or that point outside its folder, is
+  refused. So are torrents of the newer kind only (version 2).
+- Torrents don't start while a proxy is on: they can't go through it, and going around it
+  would show your address.
+- With networks chosen, a torrent uses only those, and stops when they are gone. The names
+  of its trackers are still looked up by Windows, over whichever network it prefers.
+- Windows may ask once whether aria2 may use the network. Without that it still downloads,
+  but fewer people can reach you.
 
 ## Limitations (alpha)
 
 - Pausing is honoured between 64 KiB reads, so it is not instantaneous mid-chunk.
+- On a site without resume support a paused download still takes about 128 KB
+  a second to keep its connection, and a small file can finish that way. If the
+  app closes or the site ends the connection, the download starts over from zero.
 - Interrupted downloads resume after a restart from the bytes already on disk. A
   resumed job starts again from zero when the server no longer offers ranges, when
   the file's size has changed, or when the partial file has gone from its folder;
-  a download of unknown size cannot be resumed at all. Video pages have no byte map,
-  so they come back paused and start over when resumed. The queue is written every
+  a download of unknown size cannot be resumed at all. Videos have no byte map, so one
+  that was running starts over. The queue is written every
   two seconds, so a hard kill can lose up to that much progress. `queue.json` is
   stored in plain text in the same folder as the settings, including the cookies a
   browser handoff passed along for a signed-in download.
 - Downloads bind to the networks the picker offers, so a tether or second NIC can
   carry its own streams while its route exists. There is no TUN adapter and no
   System-wide mode: traffic from other apps stays on the default route, and an
-  adapter with no route to the server simply fails its share.
+  adapter with no route to the server adds nothing: the others fetch its share.
 - The whole-PC figures are read every half second, so a burst shorter than that can
   average away. They sum the adapters that still have a route; a virtual adapter is
   used only while no hardware adapter is moving traffic, which keeps a VPN tunnel's
   traffic from being counted a second time on the adapter carrying it.
 - The automatic proxy mode that tests free proxies against a direct connection is not
   implemented; the proxy is used whenever it is switched on and valid.
-- Video pages need `yt-dlp` and `ffmpeg`: the launcher fetches both into `tools` next
-  to `pookye-dm.exe` (or install them on `PATH`). Without them the app says
-  `Downloading videos needs yt-dlp and ffmpeg. Install them with: winget install yt-dlp ffmpeg`.
+- Video pages need `yt-dlp` and `ffmpeg` (see [Videos](#videos)). Without them the video
+  window offers to install them.
   Each video downloads over one network (no parallel streams), as in the original.
   Pausing a video stops it; resuming fetches that page again from the start.
 - Close to the tray keeps only the notification-area icon: the window is moved
   off-screen rather than destroyed, so downloads and the browser bridge keep running.
   Left-click the icon to bring the window back; right-click for *Open Pookye DM* and
   *Quit Pookye DM*. With the setting off, closing quits as before.
-- There is no auto-updater yet.
 - The notification card only appears while the window is closed to the tray; with the
   window open, a finished download is announced by the in-app notice. The card and
   the taskbar progress are Windows-only, and the taskbar bar is drawn by Windows, so

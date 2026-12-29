@@ -1,34 +1,41 @@
 //! Segmented, multi-connection HTTP download engine.
 //!
 //! A job is split into byte ranges that are fetched in parallel, each range
-//! written straight into its offset in one preallocated file. Progress is kept
-//! in atomics so the UI can read it without locking the workers.
+//! written straight into its offset in one preallocated file. A worker that runs
+//! out of ranges takes over part of the slowest one left. Progress is kept in
+//! atomics so the UI can read it without locking the workers.
 //!
 //! A manager also owns the queue: only `max_concurrent` jobs download at once,
 //! and every worker passes its bytes through one shared rate limiter so a
 //! system-wide speed cap applies to all connections.
 
 pub mod adapters;
+pub mod convert;
 mod download;
+mod epub;
 mod manager;
 mod resume;
+mod share;
+#[cfg(test)]
+mod stress;
+#[cfg(test)]
+pub(crate) mod testsite;
+pub mod tools;
+pub mod torrent;
 mod video;
 
 pub use adapters::Adapter;
-pub use download::{proxy_is_valid, ProbeInfo};
+pub use download::{probe, proxy_is_valid, ProbeInfo};
 pub use manager::{Job, Manager};
-pub use video::{find_tools, is_video_url, INSTALL_HINT};
+pub use video::{
+    estimate, is_video_url, read_page, AudioKind, PlaylistEntry, Subtitle, SubtitleChoice,
+    VideoChoice, VideoPage,
+};
+#[cfg(test)]
+pub use video::{Playlist, VideoQuality};
 
-/// Asks about a link: video pages go through yt-dlp, everything else is a HEAD.
-pub fn probe(url: &str, proxy: Option<&str>) -> Result<ProbeInfo, String> {
-    let url = url.trim();
-    if video::is_video_url(url) {
-        return video::probe(url);
-    }
-    download::probe(url, proxy)
-}
-
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::fs::File;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -43,6 +50,14 @@ pub const USER_AGENT_VALUE: &str = concat!(
 pub(crate) const CHUNK: usize = 64 * 1024;
 pub(crate) const MAX_RETRIES: u32 = 6;
 pub(crate) const MIN_SEGMENT: u64 = 256 * 1024;
+/// How long the site may keep a worker waiting before others take over its range.
+pub(crate) const STALLED_MS: u64 = 3000;
+/// How long a failed request waits before the next one, times the failures so far.
+pub(crate) const RETRY_STEP: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 400 });
+/// How often a paused download reads one `CHUNK` from a site that cannot resume.
+/// Sites commonly hang up after 60 silent seconds, and one can only write again once
+/// about a third of its send buffer has drained: at this pace, 13 seconds at most.
+pub(crate) const HOLD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 500 });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -131,21 +146,65 @@ pub struct RequestContext {
     pub user_agent: Option<String>,
     /// The yt-dlp format selector a video page was asked for, if chosen.
     pub format: Option<String>,
+    /// What to take from a video page; goes before `format`.
+    pub video: Option<VideoChoice>,
+    /// The torrent this job fetches, and the files to take from it.
+    pub torrent: Option<torrent::TorrentChoice>,
 }
 
 /// One byte range of a job. `done` counts bytes written inside the range.
 pub struct Segment {
     pub start: u64,
-    pub end: u64,
+    /// Bytes in the range, `u64::MAX` when unbounded. It shrinks when another worker
+    /// takes over the rest, and drops to `done` when an unbounded range ends.
+    pub length: AtomicU64,
     pub done: AtomicU64,
     pub unbounded: bool,
     /// Which selected network carries this range; 0 when there is only one.
-    pub network: usize,
+    pub network: AtomicUsize,
+    /// Held while bytes are written and while the range is split, so the two never
+    /// overlap. Never take the list of ranges while holding it. Holds the file while a
+    /// worker writes to it, so others can close it when that worker is stuck.
+    pub(crate) edge: Mutex<Option<File>>,
+    /// A worker is on this range. Only that worker writes in it.
+    pub(crate) busy: AtomicBool,
+    /// Bytes per second lately; 0 while unknown.
+    pub(crate) rate: AtomicU64,
+    /// When the worker began waiting for the site, in ms since the job began; 0 when
+    /// it is not waiting.
+    pub(crate) waiting: AtomicU64,
+    /// How many ms of waiting make it stalled.
+    pub(crate) patience: u64,
 }
 
 impl Segment {
+    pub(crate) fn from_plan(plan: &SegmentPlan) -> Self {
+        let length = if plan.unbounded {
+            u64::MAX
+        } else {
+            plan.end.saturating_sub(plan.start).saturating_add(1)
+        };
+        Self {
+            start: plan.start,
+            length: AtomicU64::new(length),
+            done: AtomicU64::new(plan.done),
+            unbounded: plan.unbounded,
+            network: AtomicUsize::new(plan.network),
+            edge: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            rate: AtomicU64::new(0),
+            waiting: AtomicU64::new(0),
+            patience: STALLED_MS,
+        }
+    }
+
     pub fn length(&self) -> u64 {
-        self.end.saturating_sub(self.start).saturating_add(1)
+        self.length.load(Ordering::Relaxed)
+    }
+
+    /// Bytes still to fetch.
+    pub(crate) fn left(&self) -> u64 {
+        self.length().saturating_sub(self.done.load(Ordering::Relaxed))
     }
 }
 
@@ -178,6 +237,9 @@ pub struct Progress {
     pub outcome: Mutex<Option<Result<(), String>>>,
     pub segments: Mutex<Vec<std::sync::Arc<Segment>>>,
     pub ranges: AtomicBool,
+    /// A torrent's: people connected, and bytes per second shared with them.
+    pub people: AtomicU32,
+    pub sharing: AtomicU64,
 }
 
 impl Progress {
@@ -191,10 +253,12 @@ impl Progress {
             outcome: Mutex::new(None),
             segments: Mutex::new(Vec::new()),
             ranges: AtomicBool::new(false),
+            people: AtomicU32::new(0),
+            sharing: AtomicU64::new(0),
         }
     }
 
-    /// One row per range: `(length, done, start, network)`.
+    /// One row per range, in file order: `(length, done, start, network)`.
     pub fn snapshot_segments(&self) -> Vec<(u64, u64, u64, usize)> {
         match self.segments.lock() {
             Ok(segments) => segments
@@ -202,7 +266,7 @@ impl Progress {
                 .map(|s| {
                     let done = s.done.load(Ordering::Relaxed);
                     let len = if s.unbounded { done.max(1) } else { s.length() };
-                    (len, done.min(len), s.start, s.network)
+                    (len, done.min(len), s.start, s.network.load(Ordering::Relaxed))
                 })
                 .collect(),
             Err(_) => Vec::new(),
@@ -214,11 +278,12 @@ impl Progress {
         match self.segments.lock() {
             Ok(segments) => segments
                 .iter()
+                .filter(|s| s.length() > 0)
                 .map(|s| SegmentPlan {
                     start: s.start,
-                    end: s.end,
+                    end: s.start.saturating_add(s.length().saturating_sub(1)),
                     done: s.done.load(Ordering::Relaxed),
-                    network: s.network,
+                    network: s.network.load(Ordering::Relaxed),
                     unbounded: s.unbounded,
                 })
                 .collect(),
@@ -267,6 +332,11 @@ impl Limiter {
             state.rate = bytes_per_second.max(0.0);
             state.next = Instant::now();
         }
+    }
+
+    /// Bytes per second; 0 means unlimited.
+    pub(crate) fn rate(&self) -> u64 {
+        self.state.lock().map_or(0, |state| state.rate as u64)
     }
 
     pub(crate) fn consume(&self, bytes: u64, cancel: &AtomicBool) {

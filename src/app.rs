@@ -2,24 +2,40 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Margin};
 
 use crate::dialog::ProbeForm;
+use crate::engine::convert::{Conversion, Converter, Format, Programs, Quality, State};
+use crate::engine::tools::{self, Tool};
+use crate::engine::torrent::is_magnet;
 use crate::engine::{self, Manager, Status};
+use crate::handover::{is_torrent_file, Opened};
+use crate::ui::torrent;
+use crate::update::Updates;
 use crate::{api, brand, dialog, pages, store};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Downloads,
+    Convert,
     Speed,
     Networks,
     Games,
     Schedule,
     Settings,
     About,
+}
+
+/// What a chosen file or folder is for.
+enum Picking {
+    FileToConvert,
+    DownloadFolder,
+    /// Only for the download in the New download sheet.
+    SheetFolder,
 }
 
 /// The sidebar's list filters, matching the original's four tabs.
@@ -73,6 +89,8 @@ pub(crate) struct App {
     saved_at: Instant,
     /// When the unfinished queue was last written, so a kill still resumes.
     queue_saved_at: Instant,
+    /// The saved queue still lists something.
+    queue_on_disk: bool,
     pub(crate) clipboard: Option<arboard::Clipboard>,
     clipboard_checked: Instant,
     last_clipboard: String,
@@ -99,7 +117,7 @@ pub(crate) struct App {
     taskbar: crate::taskbar::TaskbarProgress,
     taskbar_at: Instant,
     /// The card shown above the tray when a download ends out of sight.
-    notifier: crate::notify::Notifier,
+    pub(crate) notifier: crate::notify::Notifier,
     /// Jobs already announced as failed, so one failure is not repeated.
     failed_seen: HashSet<u64>,
     /// The machine's own network throughput, read from the adapter counters.
@@ -116,6 +134,30 @@ pub(crate) struct App {
     pub(crate) show_quick: bool,
     pub(crate) quick_pos: Option<egui::Pos2>,
     pub(crate) quick_fresh: bool,
+    /// The video window, and the links that arrived while it was open.
+    pub(crate) video: Option<crate::ui::video::VideoWindow>,
+    pub(crate) video_waiting: Vec<(String, engine::RequestContext)>,
+    /// Past downloads whose file is not in its folder any more.
+    pub(crate) gone: HashSet<PathBuf>,
+    gone_rx: Option<Receiver<HashSet<PathBuf>>>,
+    gone_at: Option<Instant>,
+    /// The install that is running, or the one that failed last.
+    pub(crate) installing: Option<Arc<engine::tools::Installing>>,
+    /// The one started on the Settings page, which keeps the rest of its state.
+    pub(crate) installing_tool: Option<Arc<engine::tools::Installing>>,
+    converter: Converter,
+    /// This session's conversions, newest first.
+    pub(crate) conversions: Vec<Arc<Conversion>>,
+    /// Conversions whose end was already announced.
+    announced: HashSet<u64>,
+    /// The Convert panel, while it is open.
+    pub(crate) convert: Option<crate::ui::convert::Form>,
+    /// The Windows dialog that is open, and what its answer is for.
+    picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
+    pub(crate) updates: Updates,
+    pub(crate) torrents: torrent::Torrents,
+    /// Links and torrent files from outside, each waiting for its window.
+    pub(crate) opened: Vec<Opened>,
 }
 
 impl App {
@@ -142,6 +184,10 @@ impl App {
         } else {
             None
         };
+        if settings.open_torrents {
+            // The program may be somewhere else since the switch was turned on.
+            std::thread::spawn(|| crate::handover::register(true));
+        }
         let window = crate::tray::AppWindow::find();
         let adapters = engine::adapters::list();
         Self {
@@ -161,6 +207,7 @@ impl App {
             dirty: false,
             saved_at: Instant::now(),
             queue_saved_at: Instant::now(),
+            queue_on_disk: true,
             clipboard,
             clipboard_checked: Instant::now(),
             last_clipboard: String::new(),
@@ -187,6 +234,21 @@ impl App {
             show_quick: false,
             quick_pos: None,
             quick_fresh: false,
+            video: None,
+            video_waiting: Vec::new(),
+            gone: HashSet::new(),
+            gone_rx: None,
+            gone_at: None,
+            installing: None,
+            installing_tool: None,
+            converter: Converter::new(),
+            conversions: Vec::new(),
+            announced: HashSet::new(),
+            convert: None,
+            picking: None,
+            updates: Updates::new(),
+            torrents: torrent::Torrents::default(),
+            opened: Vec::new(),
         }
     }
 
@@ -210,7 +272,7 @@ impl App {
 
     /// The networks a new download may spread over. Until the user leaves an
     /// adapter out there is no pin, and the default route carries the download.
-    fn network_binds(&self) -> (Vec<Option<std::net::IpAddr>>, Vec<String>) {
+    pub(crate) fn network_binds(&self) -> (Vec<Option<std::net::IpAddr>>, Vec<String>) {
         if self.settings.networks_off.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -223,6 +285,17 @@ impl App {
             }
         }
         (binds, labels)
+    }
+
+    /// One colour per network of this job, the same ones the sidebar's dots have.
+    pub(crate) fn network_colours(&self, job: &engine::Job) -> Vec<Color32> {
+        job.networks
+            .iter()
+            .enumerate()
+            .map(|(lane, name)| {
+                brand::network(engine::adapters::place(&self.adapters, name, lane))
+            })
+            .collect()
     }
 
     /// Live speed carried by one network, across every running download.
@@ -318,27 +391,62 @@ impl App {
         self.hidden = true;
     }
 
-    /// Answers the tray icon: show the window again, or leave for good.
+    /// Answers the tray icon, a clicked notification or a second copy: show the
+    /// window again, or leave for good.
     fn handle_tray(&mut self, ctx: &egui::Context) {
         match crate::tray::poll() {
-            Some(crate::tray::TrayEvent::Show) => {
-                self.hidden = false;
-                if self.window.is_none() {
-                    self.window = crate::tray::AppWindow::find();
-                }
-                match self.window.as_ref() {
-                    Some(window) => window.restore(self.parked_at.take()),
-                    None => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
-            }
-            Some(crate::tray::TrayEvent::Quit) => {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            Some(crate::tray::TrayEvent::Show) => self.come_forward(ctx),
+            Some(crate::tray::TrayEvent::Quit) => self.quit(ctx),
             None => {}
+        }
+    }
+
+    /// Closes the app, also when a close would go to the tray.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// What closing the app now would interrupt.
+    pub(crate) fn busy(&self) -> bool {
+        self.manager.downloading_count() > 0 || self.converting() > 0 || self.fetching_tools()
+    }
+
+    fn fetching_tools(&self) -> bool {
+        let running = |install: &Arc<engine::tools::Installing>| install.result().is_none();
+        self.installing.iter().chain(&self.installing_tool).any(running)
+    }
+
+    /// Closes the app and has the downloaded update installed.
+    pub(crate) fn install_update(&mut self, ctx: &egui::Context) {
+        if self.updates.install_on_exit() {
+            self.quit(ctx);
+        }
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if self.settings.check_updates {
+            self.updates.check_daily(self.settings.active_proxy());
+        }
+        // The person asked for the update, so only running work makes it ask again.
+        if self.updates.just_arrived() && !self.busy() {
+            self.install_update(ctx);
+        }
+    }
+
+    fn come_forward(&mut self, ctx: &egui::Context) {
+        let was_hidden = std::mem::take(&mut self.hidden);
+        if self.window.is_none() {
+            self.window = crate::tray::AppWindow::find();
+        }
+        match self.window.as_ref() {
+            Some(window) if was_hidden => window.restore(self.parked_at.take()),
+            // Still on the desktop: raised where it is, not moved.
+            Some(window) => window.come_forward(),
+            None => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
     }
 
@@ -359,6 +467,79 @@ impl App {
             .iter()
             .filter(|job| filter.holds(job.status))
             .count()
+            + if filter.holds(Status::Completed) {
+                store::past(&self.settings.history, &self.manager.jobs, "").len()
+            } else {
+                0
+            }
+    }
+
+    /// The past downloads this filter and search show, as positions in the history.
+    pub(crate) fn past_rows(&self) -> Vec<usize> {
+        if !self.filter.holds(Status::Completed) {
+            return Vec::new();
+        }
+        let needle = self.search.trim().to_lowercase();
+        store::past(&self.settings.history, &self.manager.jobs, &needle)
+    }
+
+    /// Fetches a past download once more, into the folder it was in.
+    pub(crate) fn download_again(&mut self, entry: store::HistoryEntry) {
+        if is_torrent_file(std::path::Path::new(&entry.url)) {
+            torrent::open(self, torrent::Source::File(PathBuf::from(entry.url)));
+            return;
+        }
+        // These go the way of a pasted link, which asks what to take.
+        if engine::is_video_url(&entry.url) || is_magnet(&entry.url) {
+            let typed = std::mem::replace(&mut self.url_input, entry.url);
+            self.start_pasted();
+            self.url_input = typed;
+            return;
+        }
+        let (binds, labels) = self.network_binds();
+        let context = engine::RequestContext {
+            referer: entry.referer,
+            user_agent: entry.user_agent,
+            ..Default::default()
+        };
+        match self.manager.add_bound(
+            entry.url,
+            Some(entry.file_name),
+            &PathBuf::from(entry.folder),
+            self.settings.connections,
+            binds,
+            labels,
+            context,
+        ) {
+            Ok(_) => self.notify("Added to the queue.", false),
+            Err(message) => self.notify(message, true),
+        }
+    }
+
+    /// Looks up which past downloads are gone, on a thread of its own: a folder
+    /// can be on a disk that sleeps or a share that is away.
+    fn poll_gone(&mut self) {
+        if let Some(rx) = &self.gone_rx {
+            match rx.try_recv() {
+                Ok(gone) => self.gone = gone,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.gone_rx = None;
+            self.gone_at = Some(Instant::now());
+        }
+        if self.page != Page::Downloads
+            || self.settings.history.is_empty()
+            || self.gone_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.settings.history.iter().map(|e| e.path()).collect();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(paths.into_iter().filter(|path| !path.exists()).collect());
+        });
+        self.gone_rx = Some(rx);
     }
 
     fn start_download(&mut self, url: String, name: Option<String>) -> bool {
@@ -390,13 +571,15 @@ impl App {
             self.notify("Paste a link to a file first.", true);
             return;
         }
-        // A video page is not one file: open the sheet on it so a quality can
-        // be picked, rather than queueing whatever the site defaults to.
+        if is_magnet(&url) {
+            torrent::open(self, torrent::Source::Magnet(url));
+            self.url_input.clear();
+            return;
+        }
+        // A video page is not one file: what to take from it is chosen first,
+        // rather than queueing whatever the site defaults to.
         if engine::is_video_url(&url) {
-            self.open_add();
-            self.add.url = url;
-            self.check_link();
-            self.notify("Choose a quality, then start the download.", false);
+            self.open_video(url, engine::RequestContext::default());
             self.url_input.clear();
             return;
         }
@@ -421,10 +604,19 @@ impl App {
     }
 
     pub(crate) fn check_link(&mut self) {
+        let url = self.add.url.trim().to_string();
+        // The sheet is for files; a video goes on in its own window.
+        if engine::is_video_url(&url) {
+            self.show_add = false;
+            self.open_video(url, engine::RequestContext::default());
+            if let Some(video) = &mut self.video {
+                video.folder = self.add.folder.clone();
+            }
+            return;
+        }
         if self.add.checking {
             return;
         }
-        let url = self.add.url.trim().to_string();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             self.add.error =
                 Some("That isn't a web link. Links start with http:// or https://.".to_string());
@@ -439,7 +631,6 @@ impl App {
         self.add.rx = Some(rx);
         self.add.error = None;
         self.add.info = None;
-        self.add.format = None;
     }
 
     fn poll_probe(&mut self) {
@@ -487,7 +678,7 @@ impl App {
                 Err(_) => return,
             }
         };
-        if !(text.starts_with("http://") || text.starts_with("https://")) {
+        if !(text.starts_with("http://") || text.starts_with("https://") || is_magnet(&text)) {
             return;
         }
         if text == self.last_clipboard {
@@ -504,8 +695,14 @@ impl App {
         self.notify("Link copied — press Start download.", false);
     }
 
-    fn pump_api(&mut self) {
+    fn pump_api(&mut self, ctx: &egui::Context) {
         for request in self.bridge.drain() {
+            if engine::is_video_url(&request.url) {
+                let context = request.context();
+                self.open_video(request.url, context);
+                self.come_forward(ctx);
+                continue;
+            }
             let folder = PathBuf::from(self.settings.folder.trim());
             let name = request.file_name();
             let context = request.context();
@@ -520,6 +717,134 @@ impl App {
             }
         }
         self.bridge.publish(self.manager.snapshot_json());
+        self.opened.extend(self.bridge.take_opened());
+        for opened in std::mem::take(&mut self.opened) {
+            match opened {
+                Opened::Magnet(link) => torrent::open(self, torrent::Source::Magnet(link)),
+                Opened::TorrentFile(file) => torrent::open(self, torrent::Source::File(file)),
+                Opened::Link(link) => {
+                    let video = engine::is_video_url(&link);
+                    self.url_input = link;
+                    // A file starts only when the person says so.
+                    if video {
+                        self.start_pasted();
+                    } else {
+                        self.go(Page::Downloads);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens the Convert panel for this file.
+    pub(crate) fn open_convert(&mut self, file: PathBuf) {
+        if is_torrent_file(&file) {
+            torrent::open(self, torrent::Source::File(file));
+            return;
+        }
+        // The reason an earlier install failed says nothing about this file.
+        if self.installing.as_ref().is_some_and(|install| install.result().is_some()) {
+            self.installing = None;
+        }
+        self.convert = Some(crate::ui::convert::Form::new(file));
+    }
+
+    pub(crate) fn start_conversion(&mut self, file: PathBuf, to: Format, quality: Quality) {
+        let programs = Programs {
+            ffmpeg: tools::path(Tool::Ffmpeg),
+            mutool: tools::path(Tool::Mupdf),
+        };
+        let conversion = self.converter.add(file, to, quality, programs);
+        self.conversions.insert(0, conversion);
+        self.go(Page::Convert);
+    }
+
+    /// How many conversions run or wait.
+    pub(crate) fn converting(&self) -> usize {
+        self.conversions
+            .iter()
+            .filter(|one| matches!(one.state(), State::Waiting | State::Running(_)))
+            .count()
+    }
+
+    /// Announces each conversion once, when it ends.
+    fn poll_conversions(&mut self) {
+        for index in 0..self.conversions.len() {
+            let one = &self.conversions[index];
+            if self.announced.contains(&one.id) {
+                continue;
+            }
+            let name = crate::ui::convert::file_name(&one.source);
+            let (title, card, line, bad) = match one.state() {
+                State::Waiting | State::Running(_) => continue,
+                State::Stopped => {
+                    self.announced.insert(one.id);
+                    continue;
+                }
+                State::Done(result) => {
+                    let result = crate::ui::convert::file_name(&result);
+                    let line = format!("{result} is ready.");
+                    ("Conversion complete", result, line, false)
+                }
+                State::Failed(reason) => {
+                    let line = format!("{name} wasn't converted. {reason}.");
+                    ("Conversion failed", name, line, true)
+                }
+            };
+            self.announced.insert(one.id);
+            self.notify(line, bad);
+            if self.hidden {
+                self.notifier.show(title, &card, bad);
+            }
+        }
+    }
+
+    /// Asks for a file to convert.
+    pub(crate) fn browse_file(&mut self) {
+        self.pick(Picking::FileToConvert);
+    }
+
+    /// Asks where downloads should go.
+    pub(crate) fn browse_folder(&mut self) {
+        self.pick(Picking::DownloadFolder);
+    }
+
+    /// Asks where the download in the New download sheet should go.
+    pub(crate) fn browse_sheet_folder(&mut self) {
+        self.pick(Picking::SheetFolder);
+    }
+
+    fn pick(&mut self, what: Picking) {
+        if self.picking.is_some() {
+            return;
+        }
+        let owner = self.window.as_ref().map_or(0, |window| window.handle());
+        let start = PathBuf::from(self.settings.folder.trim());
+        let answer = match what {
+            Picking::FileToConvert => crate::picker::pick_file(owner, &start),
+            Picking::DownloadFolder | Picking::SheetFolder => {
+                crate::picker::pick_folder(owner, &start)
+            }
+        };
+        self.picking = Some((what, answer));
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((what, answer)) = &self.picking else { return };
+        let chosen = match answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            answer => answer.ok().flatten(),
+        };
+        match (what, chosen) {
+            (Picking::FileToConvert, Some(file)) => self.open_convert(file),
+            (Picking::DownloadFolder, Some(folder)) => {
+                self.settings.folder = folder.display().to_string();
+                self.dirty = true;
+            }
+            (Picking::SheetFolder, Some(folder)) => self.add.folder = folder.display().to_string(),
+            (_, None) => {}
+        }
+        self.picking = None;
     }
 
     pub(crate) fn filtered_rows(&self) -> Vec<u64> {
@@ -578,18 +903,14 @@ impl eframe::App for App {
         let completed = self.manager.tick();
         let mut finished: Vec<String> = Vec::new();
         for job in completed {
-            let file_name = job.display_name();
-            let bytes = job.progress.bytes();
-            finished.push(file_name.clone());
-            self.settings.history.insert(
-                0,
-                store::HistoryEntry {
-                    url: job.url,
-                    file_name,
-                    bytes,
-                    finished_at: job.finished_at.unwrap_or_else(engine::now_secs),
-                },
-            );
+            finished.push(job.display_name());
+            // What the person wants is inside it.
+            if is_torrent_file(&job.path()) {
+                torrent::open(self, torrent::Source::File(job.path()));
+            }
+            self.settings
+                .history
+                .insert(0, store::HistoryEntry::of(&job));
             self.settings.history.truncate(40);
             self.dirty = true;
         }
@@ -649,9 +970,13 @@ impl eframe::App for App {
         self.manager
             .set_allowed(self.settings.schedule.allows(weekday, minute));
 
-        self.pump_api();
+        self.pump_api(ctx);
         self.poll_clipboard();
         self.poll_probe();
+        self.poll_conversions();
+        self.poll_picker();
+        self.poll_updates(ctx);
+        torrent::tick(self, ctx);
 
         // The whole machine's traffic, each direction on its own, so the
         // headline reads like a network monitor even while Pookye is idle.
@@ -672,10 +997,13 @@ impl eframe::App for App {
         // The byte map is written while anything is unfinished, so a crash or a
         // kill leaves enough behind to carry on; two seconds of lost progress is
         // the most that can be.
-        if self.manager.has_unfinished()
+        // Once more after the last one has ended, or a kill would bring it back.
+        let unfinished = self.manager.has_unfinished();
+        if (unfinished || self.queue_on_disk)
             && self.queue_saved_at.elapsed() >= Duration::from_secs(2)
         {
             self.manager.save_queue();
+            self.queue_on_disk = unfinished;
             self.queue_saved_at = Instant::now();
         }
 
@@ -690,18 +1018,29 @@ impl eframe::App for App {
         }
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if self.show_quick {
+            if self.torrents.is_open() {
+                // Its window looks at the key itself.
+            } else if self.convert.is_some() {
+                self.convert = None;
+            } else if self.show_quick {
                 self.show_quick = false;
+            } else if self.video.is_some() {
+                // With a list open, Escape closes only that.
+                if !ctx.memory(|memory| memory.any_popup_open()) {
+                    self.close_video();
+                }
             } else if self.show_add {
                 self.show_add = false;
             } else if !self.selected.is_empty() {
                 self.selected.clear();
             }
         }
-        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N)) {
+        let new = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N));
+        if new && self.video.is_none() && !self.torrents.is_open() {
             self.open_quick(ctx);
         }
 
+        self.poll_gone();
         self.title_bar(ctx);
         self.status_bar(ctx);
         self.sidebar(ctx);
@@ -720,10 +1059,11 @@ impl eframe::App for App {
             .show(ctx, |ui| pages::draw(self, ui));
 
         dialog::draw(self, ctx);
+        crate::ui::video::draw(self, ctx);
         crate::ui::quick::draw(self, ctx);
+        torrent::draw(self, ctx);
+        crate::ui::convert::draw(self, ctx);
         self.toast(ctx);
-
-
 
         if self.dirty && self.saved_at.elapsed() > Duration::from_millis(800) {
             store::save(&self.settings);
@@ -733,9 +1073,29 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.bridge.closing.store(true, std::sync::atomic::Ordering::Relaxed);
         store::save(&self.settings);
         // An empty queue clears the file, so a clean exit leaves nothing to
         // resume and the next launch starts with a blank list.
         self.manager.save_queue();
+        // Stopped conversions remove what they had written so far, on their own thread.
+        for one in &self.conversions {
+            one.stop();
+        }
+        // Its thread stops the program that reads the page, and looks every tenth of a second.
+        if self.video.take().is_some() {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        for install in self.installing.iter().chain(&self.installing_tool) {
+            install.stop();
+        }
+        let asked = Instant::now();
+        while (self.manager.stop_programs()
+            || self.converting() > 0
+            || self.fetching_tools())
+            && asked.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

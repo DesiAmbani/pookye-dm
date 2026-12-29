@@ -1,0 +1,129 @@
+name: Build
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      # The Visual C++ runtime goes into the program: not every PC has it installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        id: version
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            Write-Output "::error::The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "rust=$((rustc --version) -replace '[^\w.]+', '-')" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            !target/installer
+          key: windows-${{ steps.version.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-${{ steps.version.outputs.rust }}-
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+      # The rest runs after a failed test too, so there is something to try. The
+      # run is still red, and a release needs all of it green.
+      - name: Build
+        id: build
+        if: ${{ !cancelled() && steps.version.outcome == 'success' }}
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $info = (Get-Item target\release\pookye-dm.exe).VersionInfo
+          $info | Format-List ProductName, FileDescription, FileVersion
+          if ($info.ProductName -ne 'Pookye Download Manager') {
+            Write-Output '::error::The program carries no icon, name and version'
+            exit 1
+          }
+
+      - name: Build the installer and the portable copy
+        id: pack
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $setup = "$env:RUNNER_TEMP\innosetup.exe"
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe -OutFile $setup
+            Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -Wait
+          }
+          & $iscc "/DAppVersion=$env:VERSION" installer\pookye.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $folder = "$env:RUNNER_TEMP\portable\Pookye DM"
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          Copy-Item target\release\pookye-dm.exe, LICENSE $folder
+          Copy-Item extension $folder -Recurse
+          Compress-Archive $folder "target\installer\PookyeDM-portable-$env:VERSION.zip" -Force
+
+      # Each file on its own, not wrapped in a zip.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        with:
+          path: target/installer/PookyeDM-setup-${{ steps.version.outputs.version }}.exe
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        with:
+          path: target/installer/PookyeDM-portable-${{ steps.version.outputs.version }}.zip
+          archive: false
+          if-no-files-found: error
+
+  # Only a draft: a person looks at it and publishes it.
+  release:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PookyeDM-*
+          path: files
+          merge-multiple: true
+          # The portable copy is a zip and stays one.
+          skip-decompress: true
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd files
+          setup="PookyeDM-setup-${TAG#v}.exe"
+          portable="PookyeDM-portable-${TAG#v}.zip"
+          sha256sum "$setup" "$portable" | tee SHA256SUMS
+          options=(--draft --verify-tag --title "Pookye DM ${TAG#v}" --generate-notes)
+          case "$TAG" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" "${options[@]}" "$setup" "$portable" SHA256SUMS

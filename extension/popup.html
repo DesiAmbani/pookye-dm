@@ -2,90 +2,127 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <title>Pookye DM</title>
     <style>
+      /* The app's own colours, from src/ui/brand.rs. */
       :root {
-        --bg: #330114;
-        --card: #5b0325;
-        --accent: #ea0159;
-        --bright: #ff2d7a;
-        --ink: #ffe9f0;
-        --muted: #c292a6;
+        color-scheme: dark;
+        --bg: #0a0a0b;
+        --card: #141416;
+        --raised: #1d1c1e;
+        --line: #2d2a24;
+        --bronze: #6b5533;
+        --gold: #d9b473;
+        --bright: #f0d69e;
+        --ink: #f6f2e8;
+        --muted: #c4b9a4;
+        --dim: #958b78;
+        --on-gold: #1a1306;
       }
       body {
         margin: 0;
-        width: 290px;
+        width: 296px;
+        padding: 16px;
+        box-sizing: border-box;
         background: var(--bg);
         color: var(--ink);
-        font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+        font: 13px/20px Inter, "Segoe UI", system-ui, sans-serif;
       }
       header {
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 12px 14px;
-        border-bottom: 1px solid #2a0110;
+        gap: 8px;
       }
-      header svg {
-        width: 30px;
-        height: 30px;
-        border-radius: 6px;
+      header img {
+        width: 32px;
+        height: 32px;
       }
       h1 {
-        font-size: 14px;
         margin: 0;
+        font-size: 14px;
+        font-weight: 600;
       }
-      .sub {
+      #status {
+        color: var(--dim);
+        font-size: 12px;
+        line-height: 16px;
+      }
+      #status.ok {
         color: var(--bright);
-        font-size: 11px;
       }
-      .body {
-        padding: 12px 14px 14px;
+      label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin: 16px 0 12px;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
         background: var(--card);
+        font-weight: 500;
+        cursor: pointer;
       }
-      .pill {
-        display: inline-block;
-        padding: 2px 9px;
-        border-radius: 999px;
-        font-size: 11px;
-        background: #2a0110;
-        color: var(--muted);
+      label:hover {
+        border-color: var(--bronze);
       }
-      .pill.ok {
-        background: var(--accent);
-        color: #fff;
+      input {
+        appearance: none;
+        flex: none;
+        position: relative;
+        width: 36px;
+        height: 20px;
+        margin: 0;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--raised);
+        cursor: pointer;
+        transition: background-color 150ms;
+      }
+      input::before {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 12px;
+        height: 12px;
+        border-radius: 4px;
+        background: var(--muted);
+        transition: transform 150ms;
+      }
+      input:checked {
+        border-color: var(--gold);
+        background: var(--gold);
+      }
+      input:checked::before {
+        background: var(--on-gold);
+        transform: translateX(16px);
+      }
+      input:focus-visible {
+        outline: 2px solid var(--bright);
+        outline-offset: 2px;
       }
       p {
-        color: var(--muted);
-        font-size: 11.5px;
-        margin: 10px 0 0;
+        margin: 0;
+        color: var(--dim);
+        font-size: 12px;
+        line-height: 16px;
       }
     </style>
   </head>
   <body>
     <header>
-      <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
-        <rect width="32" height="32" rx="7" fill="#EA0159"/>
-        <rect x="0" y="2" width="32" height="11" rx="5" fill="#FF2D7A"/>
-        <rect x="0.8" y="0.8" width="30.4" height="30.4" rx="6.4" fill="none" stroke="#140006" stroke-width="1.6"/>
-        <g fill="#FFE9F0" stroke="#140006" stroke-width="1.1" stroke-linejoin="round">
-          <path d="M11.5 8.6 L15.2 10.8 L11.2 13 Z"/>
-          <path d="M20.5 9.6 L24.4 13.4 L20.2 13.6 Z"/>
-          <path d="M11.2 18.4 L15.4 18 L11 22 Z"/>
-          <path d="M20.8 19.2 L24.6 22.4 L20.6 23.4 Z"/>
-        </g>
-      </svg>
+      <img src="icons/128.png" alt="" />
       <div>
         <h1>Pookye DM</h1>
-        <div class="sub">Pookye Download Manager</div>
+        <div id="status" role="status">Looking for the app</div>
       </div>
     </header>
-    <div class="body">
-      <span id="status" class="pill">Checking&hellip;</span>
-      <p>
-        Downloads in this browser are handed to Pookye DM while it runs. Right-click a
-        link and choose <strong>Download with Pookye DM</strong> to send one directly.
-      </p>
-    </div>
+    <label>
+      Send downloads to Pookye
+      <input id="send" type="checkbox" role="switch" checked />
+    </label>
+    <p id="explain"></p>
     <script src="popup.js"></script>
   </body>
 </html>

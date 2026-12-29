@@ -3,6 +3,8 @@
 // Ports the Pookye DM desktop app listens on, in the order it tries them.
 const PORTS = [19330, 19331, 19332];
 const PING_TIMEOUT_MS = 1200;
+// The browser waits for the hand-off, so an app that hangs is given up on.
+const HANDOFF_TIMEOUT_MS = 5000;
 
 async function portOf(port) {
   try {
@@ -55,6 +57,7 @@ async function handOff(url, fileName, referer) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
     });
     if (!response.ok) return false;
     const body = await response.json();
@@ -65,6 +68,7 @@ async function handOff(url, fileName, referer) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: body.token }),
+        signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
       });
       return confirmed.ok;
     }
@@ -77,6 +81,15 @@ async function handOff(url, fileName, referer) {
 // Downloads started by this extension itself must not be captured again.
 const ownUrls = new Set();
 
+// The switch in the popup. On until it is turned off, also when it can't be read.
+async function sendsDownloads() {
+  try {
+    return (await chrome.storage.local.get({ sendDownloads: true })).sendDownloads !== false;
+  } catch {
+    return true;
+  }
+}
+
 async function capture(item, suggest) {
   if (ownUrls.delete(item.url)) {
     suggest();
@@ -87,6 +100,10 @@ async function capture(item, suggest) {
     return;
   }
   if (!/^https?:\/\//i.test(item.url ?? "")) {
+    suggest();
+    return;
+  }
+  if (!(await sendsDownloads())) {
     suggest();
     return;
   }
@@ -108,15 +125,32 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({
       id: "pookye-download-link",
       title: "Download with Pookye DM",
+      // For every link: a pattern can't name magnet links, so the click is checked.
       contexts: ["link"],
-      targetUrlPatterns: ["http://*/*", "https://*/*"],
     });
   });
 });
 
+// Opens the torrent window; the app checks the link itself.
+async function openMagnet(url) {
+  const port = await findApp();
+  if (port === null) return;
+  try {
+    await fetch(`http://127.0.0.1:${port}/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ open: url }),
+      signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS),
+    });
+  } catch {
+    // The app went away meanwhile.
+  }
+}
+
 chrome.contextMenus.onClicked.addListener((info) => {
   if (info.menuItemId === "pookye-download-link" && info.linkUrl) {
-    void handOff(info.linkUrl, undefined, info.pageUrl);
+    if (/^magnet:/i.test(info.linkUrl)) void openMagnet(info.linkUrl);
+    else void handOff(info.linkUrl, undefined, info.pageUrl);
   }
 });
 
